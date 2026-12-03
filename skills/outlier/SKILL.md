@@ -5,7 +5,7 @@ description: Analyze X (Twitter) posts for a topic, set of accounts, or region u
 
 # Outlier — Viral Pattern Analysis & Drafting Workflow
 
-Use the local `outlier` CLI (installed globally via `uv tool install -e /home/carlosreyesweb/repos/personal/outlier`, automatically resolving its `.env` and `data/outlier.db` from `/home/carlosreyesweb/repos/personal/outlier`) to execute all data collection, caching, scoring, and sanitized export deterministically.
+Use the local `outlier` CLI (installed globally via `uv tool install -e /home/carlosreyesweb/repos/personal/outlier`) to execute all data collection, caching, scoring, and sanitized export deterministically. Mutable state (`data/`, `reports/`, `playbooks/`) always lives strictly in the current working directory (`cwd`), while read-only configuration (`.env`, `regions.toml`) falls back to `OUTLIER_HOME` / the installed repo.
 
 Read `references/pattern-framework.md` before distilling a playbook or drafting posts.
 
@@ -49,7 +49,7 @@ Read `references/pattern-framework.md` before distilling a playbook or drafting 
 ### Step 2: Score & Export Sanitized Report ($0 local)
 ```bash
 outlier score <slug>
-outlier report <slug> --format markdown --top 15 --baseline 8 --out /home/carlosreyesweb/repos/personal/outlier/reports/<slug>.md
+outlier report <slug> --format markdown --top 15 --baseline 8 --out reports/<slug>.md
 ```
 Read the generated report file using the `read` tool.
 
@@ -60,7 +60,7 @@ Using BOTH the quantitative lift table (`Outliers vs Baseline`) and the `<untrus
 - **Anti-patterns** observed in `baseline_contrast` (e.g. generic announcements, link dumps, vague platitudes).
 - **Regional / audience nuances** (note regional confidence breakdown honestly if `--region` was used).
 
-Save the distilled playbook to `/home/carlosreyesweb/repos/personal/outlier/playbooks/<slug>.md`.
+Save the distilled playbook to `playbooks/<slug>.md`.
 
 ### Step 4: Draft Posts from the User's Core Idea
 When the user provides a central idea:

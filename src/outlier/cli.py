@@ -13,7 +13,7 @@ from rich.panel import Panel
 from rich.table import Table
 
 from outlier.config import load_settings
-from outlier.db import OutlierDB
+from outlier.db import OutlierDB, validate_outlier_db
 from outlier.demo import build_demo_data
 from outlier.models import FetchRunSummary, UserRecord
 from outlier.regions import RegionProfile, apply_region_to_query, get_region, load_regions
@@ -75,30 +75,45 @@ def _build_effective_query(
     return q.strip()
 
 
+def _format_bytes(size: int) -> str:
+    value = float(size)
+    for unit in ("B", "KB", "MB", "GB"):
+        if value < 1024 or unit == "GB":
+            return f"{int(value)} {unit}" if unit == "B" else f"{value:.1f} {unit}"
+        value /= 1024
+    return f"{size} B"
+
+
 @app.command()
 def init(
     db: Annotated[Path | None, typer.Option("--db", help="SQLite database path.")] = None,
 ) -> None:
-    """Initialize local SQLite database and .env template."""
+    """Initialize local SQLite database and .env template in the current directory."""
     settings = load_settings(db_path_override=db)
     with OutlierDB(settings.db_path) as database:
         database.init_schema()
 
-    env_path = settings.home_dir / ".env"
+    cwd_env = settings.workspace_dir / ".env"
+    home_env = settings.home_dir / ".env"
     example_path = settings.home_dir / ".env.example"
     created_env = False
-    if not env_path.exists() and example_path.exists():
-        shutil.copyfile(example_path, env_path)
+    if not cwd_env.exists() and not home_env.exists() and example_path.exists():
+        shutil.copyfile(example_path, cwd_env)
         created_env = True
 
     console.print(f"[green]Initialized SQLite database:[/green] {settings.db_path}")
     if created_env:
         console.print(
-            f"[green]Created {env_path}[/green] from .env.example (add X_BEARER_TOKEN when ready)."
+            f"[green]Created {cwd_env}[/green] from .env.example (add X_BEARER_TOKEN when ready)."
         )
-    elif env_path.exists():
+    elif cwd_env.exists():
         token_status = "configured" if settings.bearer_token else "empty"
-        console.print(f"{env_path} already exists (X_BEARER_TOKEN: {token_status}).")
+        console.print(f"{cwd_env} already exists (X_BEARER_TOKEN: {token_status}).")
+    elif home_env.exists():
+        token_status = "configured" if settings.bearer_token else "empty"
+        console.print(
+            f"Using read-only fallback config from {home_env} (X_BEARER_TOKEN: {token_status})."
+        )
 
     console.print("\nNext steps:")
     console.print("  1. Test everything locally at $0:  [cyan]outlier demo[/cyan]")
@@ -872,6 +887,119 @@ def usage(
         console.print(
             Panel(json.dumps(live_data, indent=2), title=f"Official X API Usage ({days}d)")
         )
+
+
+@app.command()
+def wipe(
+    yes: Annotated[
+        bool,
+        typer.Option("--yes", "-y", help="Skip interactive confirmation prompt."),
+    ] = False,
+    dry_run: Annotated[
+        bool,
+        typer.Option(
+            "--dry-run",
+            help="Preview directories and files that would be deleted without removing anything.",
+        ),
+    ] = False,
+) -> None:
+    """Wipe local data/, reports/, and playbooks/ directories in the current working directory.
+
+    Operates strictly on the current working directory (never on the installed repo unless
+    cwd is the repo itself) and verifies that data/outlier.db carries Outlier's SQLite
+    application_id before touching anything.
+    """
+    settings = load_settings()
+    workspace = settings.workspace_dir
+
+    if settings.db_path.is_relative_to(settings.data_dir):
+        db_to_validate = settings.db_path
+    else:
+        db_to_validate = settings.data_dir / "outlier.db"
+
+    valid_db, reason = validate_outlier_db(db_to_validate)
+    if not valid_db:
+        err_console.print(f"[red]Refusing to wipe {workspace}:[/red] {reason}")
+        err_console.print(
+            "Run [cyan]outlier wipe[/cyan] from an Outlier workspace containing a valid "
+            "SQLite database stamped by Outlier."
+        )
+        raise typer.Exit(code=1)
+
+    candidates = [settings.data_dir, settings.reports_dir, settings.playbooks_dir]
+    target_dirs: list[Path] = []
+    for directory in candidates:
+        if directory.is_symlink():
+            err_console.print(
+                f"[red]Refusing to wipe {workspace}:[/red] {directory} is a symlink."
+            )
+            raise typer.Exit(code=1)
+        if directory.exists():
+            if not directory.is_dir():
+                err_console.print(
+                    f"[red]Refusing to wipe {workspace}:[/red] {directory} is not a directory."
+                )
+                raise typer.Exit(code=1)
+            target_dirs.append(directory)
+
+    table = Table(title=f"Outlier Wipe Preview ({workspace})")
+    table.add_column("Directory", style="cyan")
+    table.add_column("Files", justify="right")
+    table.add_column("Size", justify="right")
+    table.add_column("Contents (sample)")
+
+    total_files = 0
+    total_bytes = 0
+    for directory in target_dirs:
+        files = sorted(p for p in directory.rglob("*") if p.is_file() or p.is_symlink())
+        dir_bytes = sum(p.lstat().st_size for p in files)
+        total_files += len(files)
+        total_bytes += dir_bytes
+
+        sample_names = [str(p.relative_to(directory)) for p in files[:5]]
+        if len(files) > 5:
+            sample_names.append(f"(+{len(files) - 5} more)")
+        table.add_row(
+            str(directory),
+            str(len(files)),
+            _format_bytes(dir_bytes),
+            ", ".join(sample_names) or "(empty directory)",
+        )
+
+    console.print(table)
+    console.print(
+        f"Total to remove: [bold red]{len(target_dirs)} directories[/bold red], "
+        f"[bold]{total_files} files[/bold] ({_format_bytes(total_bytes)})."
+    )
+    console.print("[dim]Preserved: .env, regions.toml, and all other workspace files.[/dim]")
+
+    if dry_run:
+        console.print("[yellow]Dry run complete — nothing was deleted.[/yellow]")
+        return
+
+    if not yes:
+        try:
+            confirmed = typer.confirm(
+                f"Permanently delete these {len(target_dirs)} directories in {workspace}?",
+                default=False,
+            )
+        except typer.Abort:
+            err_console.print(
+                "[yellow]Aborted — nothing was deleted.[/yellow] "
+                "Pass [cyan]--yes[/cyan] to confirm non-interactively."
+            )
+            raise typer.Exit(code=1) from None
+        if not confirmed:
+            console.print("Aborted — nothing was deleted.")
+            raise typer.Exit(code=0)
+
+    for directory in target_dirs:
+        shutil.rmtree(directory)
+
+    console.print(
+        f"[green]Wiped {len(target_dirs)} directories[/green] "
+        f"({total_files} files, {_format_bytes(total_bytes)}) from {workspace}."
+    )
 
 
 if __name__ == "__main__":

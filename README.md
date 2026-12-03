@@ -47,6 +47,13 @@ uv run outlier report demo-tech-es --out reports/demo-tech-es.md
    uv run outlier usage
    uv run outlier usage --live --days 7
    ```
+6. Wipe local workspace artifacts (`data/`, `reports/`, `playbooks/` in the current directory only):
+   ```bash
+   uv run outlier wipe --dry-run
+   uv run outlier wipe          # interactive confirmation
+   uv run outlier wipe --yes    # non-interactive confirmation
+   ```
+   `outlier` always keeps mutable state (`data/`, `reports/`, `playbooks/`) strictly in the current working directory (while reading `.env` and `regions.toml` with fallback to `OUTLIER_HOME`/repo). `outlier wipe` verifies that `data/outlier.db` carries Outlier's SQLite `application_id` before removing anything, and preserves `.env` and `regions.toml`.
 
 ## Linking the Agent Skill to Pi
 

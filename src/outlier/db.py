@@ -7,6 +7,7 @@ import sqlite3
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 from outlier.models import (
     FetchRunSummary,
@@ -121,8 +122,42 @@ CREATE INDEX IF NOT EXISTS idx_post_scores_dataset_score
 """
 
 
+OUTLIER_DB_APPLICATION_ID = 0x4F55544C  # ASCII "OUTL"
+OUTLIER_DB_USER_VERSION = 1
+
+
 def utc_now_iso() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
+
+
+def validate_outlier_db(db_path: Path) -> tuple[bool, str]:
+    """Verify read-only that `db_path` is a SQLite DB stamped with Outlier's application_id."""
+    if not db_path.exists():
+        return False, f"No Outlier database found at {db_path}."
+    if db_path.is_symlink():
+        return False, f"Refusing to trust symlinked database path: {db_path}."
+    if not db_path.is_file():
+        return False, f"Expected a database file at {db_path}."
+
+    uri = f"file:{quote(str(db_path.resolve()))}?mode=ro"
+    conn: sqlite3.Connection | None = None
+    try:
+        conn = sqlite3.connect(uri, uri=True)
+        row = conn.execute("PRAGMA application_id;").fetchone()
+    except sqlite3.Error as exc:
+        return False, f"{db_path} is not a readable SQLite database ({exc})."
+    finally:
+        if conn is not None:
+            conn.close()
+
+    app_id = int(row[0]) if row else 0
+    if app_id != OUTLIER_DB_APPLICATION_ID:
+        return (
+            False,
+            f"{db_path} does not have Outlier's SQLite application_id "
+            f"(found 0x{app_id:08X}, expected 0x{OUTLIER_DB_APPLICATION_ID:08X}).",
+        )
+    return True, "ok"
 
 
 class OutlierDB:
@@ -147,6 +182,8 @@ class OutlierDB:
         self.conn.close()
 
     def init_schema(self) -> None:
+        self.conn.execute(f"PRAGMA application_id = {OUTLIER_DB_APPLICATION_ID};")
+        self.conn.execute(f"PRAGMA user_version = {OUTLIER_DB_USER_VERSION};")
         self.conn.executescript(SCHEMA_SQL)
         self.conn.commit()
 
