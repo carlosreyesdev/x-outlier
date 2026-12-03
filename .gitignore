@@ -16,6 +16,7 @@ build/
 *.db-shm
 data/
 reports/
+playbooks/
 
 # OS / editors
 .DS_Store
