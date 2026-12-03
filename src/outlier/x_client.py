@@ -73,6 +73,16 @@ class FetchResult:
     pages_fetched: int = 0
 
 
+def _infer_thread_roots(posts: list[PostRecord]) -> None:
+    """Mark posts that have self-replies in the same conversation as thread roots."""
+    by_id = {p.id: p for p in posts}
+    for post in posts:
+        if post.is_reply and post.conversation_id and post.conversation_id != post.id:
+            root = by_id.get(post.conversation_id)
+            if root is not None and root.author_id == post.author_id:
+                root.is_thread_root = True
+
+
 def parse_user(raw: dict[str, Any], *, fetched_at: str | None = None) -> UserRecord:
     metrics = raw.get("public_metrics") or {}
     return UserRecord(
@@ -387,6 +397,7 @@ class XApiClient:
                 result.budget_capped = True
                 break
 
+        _infer_thread_roots(result.posts)
         result.users = list(seen_user_ids.values())
         return result
 
@@ -462,6 +473,7 @@ class XApiClient:
                 result.budget_capped = True
                 break
 
+        _infer_thread_roots(result.posts)
         result.users = [user]
         return result
 

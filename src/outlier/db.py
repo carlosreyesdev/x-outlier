@@ -11,10 +11,12 @@ from urllib.parse import quote
 
 from outlier.models import (
     FetchRunSummary,
+    PostAnnotationRecord,
     PostRecord,
     PostScoreRecord,
     PostWithAuthor,
     ScoredPost,
+    SemanticAnnotation,
     StructuralFeatures,
     UserRecord,
 )
@@ -103,13 +105,21 @@ CREATE TABLE IF NOT EXISTS post_scores (
     dataset_id INTEGER NOT NULL,
     post_id TEXT NOT NULL,
     weighted_engagement REAL NOT NULL,
+    effective_weighted_engagement REAL,
     engagement_rate REAL NOT NULL,
     impression_engagement_rate REAL,
+    reach_multiplier REAL,
+    impression_conversion_ratio REAL,
+    maturity_factor REAL NOT NULL DEFAULT 1.0,
     author_median_engagement REAL,
     author_outlier_ratio REAL,
+    author_weight REAL NOT NULL DEFAULT 0.0,
+    author_sample_size INTEGER NOT NULL DEFAULT 0,
     dataset_outlier_ratio REAL NOT NULL,
+    robust_z_score REAL,
     outlier_score REAL NOT NULL,
     tier TEXT NOT NULL,
+    archetype TEXT NOT NULL DEFAULT 'balanced',
     features_json TEXT NOT NULL,
     scored_at TEXT NOT NULL,
     PRIMARY KEY (dataset_id, post_id),
@@ -119,11 +129,33 @@ CREATE TABLE IF NOT EXISTS post_scores (
 
 CREATE INDEX IF NOT EXISTS idx_post_scores_dataset_score
     ON post_scores (dataset_id, outlier_score DESC);
+
+CREATE TABLE IF NOT EXISTS post_annotations (
+    post_id TEXT PRIMARY KEY,
+    text_hash TEXT NOT NULL,
+    schema_version INTEGER NOT NULL DEFAULT 1,
+    provider TEXT NOT NULL DEFAULT 'agent',
+    model TEXT NOT NULL DEFAULT 'external',
+    annotations_json TEXT NOT NULL,
+    annotated_at TEXT NOT NULL,
+    FOREIGN KEY (post_id) REFERENCES posts (id) ON DELETE CASCADE
+);
 """
 
 
 OUTLIER_DB_APPLICATION_ID = 0x4F55544C  # ASCII "OUTL"
-OUTLIER_DB_USER_VERSION = 1
+OUTLIER_DB_USER_VERSION = 3
+
+_POST_SCORES_MIGRATION_COLUMNS: tuple[tuple[str, str], ...] = (
+    ("effective_weighted_engagement", "REAL"),
+    ("reach_multiplier", "REAL"),
+    ("impression_conversion_ratio", "REAL"),
+    ("maturity_factor", "REAL NOT NULL DEFAULT 1.0"),
+    ("author_weight", "REAL NOT NULL DEFAULT 0.0"),
+    ("author_sample_size", "INTEGER NOT NULL DEFAULT 0"),
+    ("robust_z_score", "REAL"),
+    ("archetype", "TEXT NOT NULL DEFAULT 'balanced'"),
+)
 
 
 def utc_now_iso() -> str:
@@ -183,9 +215,20 @@ class OutlierDB:
 
     def init_schema(self) -> None:
         self.conn.execute(f"PRAGMA application_id = {OUTLIER_DB_APPLICATION_ID};")
-        self.conn.execute(f"PRAGMA user_version = {OUTLIER_DB_USER_VERSION};")
         self.conn.executescript(SCHEMA_SQL)
+        self._migrate_schema()
+        self.conn.execute(f"PRAGMA user_version = {OUTLIER_DB_USER_VERSION};")
         self.conn.commit()
+
+    def _migrate_schema(self) -> None:
+        """Apply additive schema migrations for existing local SQLite DBs."""
+        cols = {
+            str(r["name"])
+            for r in self.conn.execute("PRAGMA table_info(post_scores);").fetchall()
+        }
+        for col_name, col_def in _POST_SCORES_MIGRATION_COLUMNS:
+            if col_name not in cols:
+                self.conn.execute(f"ALTER TABLE post_scores ADD COLUMN {col_name} {col_def};")
 
     # ---- Datasets ----
 
@@ -527,6 +570,64 @@ class OutlierDB:
             items.append(PostWithAuthor(post=post, author=author))
         return items
 
+    def get_author_historical_posts(
+        self,
+        author_ids: list[str],
+        *,
+        exclude_retweets: bool = True,
+    ) -> dict[str, list[PostRecord]]:
+        """Load all cached posts across all datasets for the given authors ($0 local cache)."""
+        unique_ids = sorted({aid for aid in author_ids if aid})
+        if not unique_ids:
+            return {}
+
+        where_rt = "AND is_retweet = 0" if exclude_retweets else ""
+        history: dict[str, list[PostRecord]] = {aid: [] for aid in unique_ids}
+
+        # Chunk IN (...) queries safely below SQLite's variable limit.
+        for start in range(0, len(unique_ids), 500):
+            batch = unique_ids[start : start + 500]
+            placeholders = ",".join("?" for _ in batch)
+            rows = self.conn.execute(
+                f"""
+                SELECT
+                    id, author_id, text, created_at, lang, conversation_id,
+                    is_reply, is_retweet, is_quote, is_thread_root,
+                    has_media, media_types, has_url,
+                    like_count, retweet_count, reply_count, quote_count,
+                    bookmark_count, impression_count, fetched_at
+                FROM posts
+                WHERE author_id IN ({placeholders}) {where_rt}
+                """,
+                batch,
+            ).fetchall()
+            for r in rows:
+                post = PostRecord(
+                    id=r["id"],
+                    author_id=r["author_id"],
+                    text=r["text"],
+                    created_at=r["created_at"],
+                    lang=r["lang"],
+                    conversation_id=r["conversation_id"],
+                    is_reply=bool(r["is_reply"]),
+                    is_retweet=bool(r["is_retweet"]),
+                    is_quote=bool(r["is_quote"]),
+                    is_thread_root=bool(r["is_thread_root"]),
+                    has_media=bool(r["has_media"]),
+                    media_types=json.loads(r["media_types"] or "[]"),
+                    has_url=bool(r["has_url"]),
+                    like_count=r["like_count"],
+                    retweet_count=r["retweet_count"],
+                    reply_count=r["reply_count"],
+                    quote_count=r["quote_count"],
+                    bookmark_count=r["bookmark_count"],
+                    impression_count=r["impression_count"],
+                    fetched_at=r["fetched_at"],
+                )
+                history[post.author_id].append(post)
+
+        return history
+
     # ---- Scores ----
 
     def save_scores(self, dataset_id: int, scores: list[PostScoreRecord]) -> None:
@@ -537,13 +638,21 @@ class OutlierDB:
                 dataset_id,
                 s.post_id,
                 s.weighted_engagement,
+                s.effective_weighted_engagement,
                 s.engagement_rate,
                 s.impression_engagement_rate,
+                s.reach_multiplier,
+                s.impression_conversion_ratio,
+                s.maturity_factor,
                 s.author_median_engagement,
                 s.author_outlier_ratio,
+                s.author_weight,
+                s.author_sample_size,
                 s.dataset_outlier_ratio,
+                s.robust_z_score,
                 s.outlier_score,
                 s.tier,
+                s.archetype,
                 s.features.model_dump_json(),
                 s.scored_at or now,
             )
@@ -552,11 +661,14 @@ class OutlierDB:
         self.conn.executemany(
             """
             INSERT INTO post_scores (
-                dataset_id, post_id, weighted_engagement, engagement_rate,
-                impression_engagement_rate, author_median_engagement,
-                author_outlier_ratio, dataset_outlier_ratio,
-                outlier_score, tier, features_json, scored_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                dataset_id, post_id, weighted_engagement, effective_weighted_engagement,
+                engagement_rate, impression_engagement_rate, reach_multiplier,
+                impression_conversion_ratio, maturity_factor,
+                author_median_engagement, author_outlier_ratio,
+                author_weight, author_sample_size,
+                dataset_outlier_ratio, robust_z_score,
+                outlier_score, tier, archetype, features_json, scored_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             rows,
         )
@@ -667,18 +779,139 @@ class OutlierDB:
                 dataset_id=r["dataset_id"],
                 post_id=r["post_id"],
                 weighted_engagement=r["weighted_engagement"],
+                effective_weighted_engagement=r["effective_weighted_engagement"],
                 engagement_rate=r["engagement_rate"],
                 impression_engagement_rate=r["impression_engagement_rate"],
+                reach_multiplier=r["reach_multiplier"],
+                impression_conversion_ratio=r["impression_conversion_ratio"],
+                maturity_factor=r["maturity_factor"] if r["maturity_factor"] is not None else 1.0,
                 author_median_engagement=r["author_median_engagement"],
                 author_outlier_ratio=r["author_outlier_ratio"],
+                author_weight=r["author_weight"] if r["author_weight"] is not None else 0.0,
+                author_sample_size=r["author_sample_size"] or 0,
                 dataset_outlier_ratio=r["dataset_outlier_ratio"],
+                robust_z_score=r["robust_z_score"],
                 outlier_score=r["outlier_score"],
                 tier=r["tier"],
+                archetype=r["archetype"] or "balanced",
                 features=StructuralFeatures.model_validate_json(r["features_json"]),
                 scored_at=r["scored_at"],
             )
             results.append(ScoredPost(post=post, author=author, score=score))
         return results
+
+    # ---- Semantic Annotations ----
+
+    def upsert_annotations(self, records: list[PostAnnotationRecord]) -> int:
+        if not records:
+            return 0
+        now = utc_now_iso()
+        rows = [
+            (
+                r.post_id,
+                r.text_hash,
+                r.schema_version,
+                r.provider,
+                r.model,
+                r.annotation.model_dump_json(),
+                r.annotated_at or now,
+            )
+            for r in records
+        ]
+        self.conn.executemany(
+            """
+            INSERT INTO post_annotations (
+                post_id, text_hash, schema_version, provider, model,
+                annotations_json, annotated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(post_id) DO UPDATE SET
+                text_hash = excluded.text_hash,
+                schema_version = excluded.schema_version,
+                provider = excluded.provider,
+                model = excluded.model,
+                annotations_json = excluded.annotations_json,
+                annotated_at = excluded.annotated_at
+            """,
+            rows,
+        )
+        self.conn.commit()
+        return len(rows)
+
+    def get_annotations_for_posts(
+        self,
+        post_ids: list[str],
+        *,
+        schema_version: int = 1,
+    ) -> dict[str, PostAnnotationRecord]:
+        unique_ids = sorted({pid for pid in post_ids if pid})
+        if not unique_ids:
+            return {}
+
+        result: dict[str, PostAnnotationRecord] = {}
+        for start in range(0, len(unique_ids), 500):
+            batch = unique_ids[start : start + 500]
+            placeholders = ",".join("?" for _ in batch)
+            rows = self.conn.execute(
+                f"""
+                SELECT * FROM post_annotations
+                WHERE post_id IN ({placeholders})
+                  AND schema_version = ?
+                """,
+                [*batch, schema_version],
+            ).fetchall()
+            for r in rows:
+                result[str(r["post_id"])] = PostAnnotationRecord(
+                    post_id=str(r["post_id"]),
+                    text_hash=str(r["text_hash"]),
+                    schema_version=int(r["schema_version"]),
+                    provider=str(r["provider"]),
+                    model=str(r["model"]),
+                    annotation=SemanticAnnotation.model_validate_json(r["annotations_json"]),
+                    annotated_at=str(r["annotated_at"]),
+                )
+        return result
+
+    def get_dataset_annotation_summary(
+        self,
+        dataset_id: int,
+        *,
+        schema_version: int = 1,
+    ) -> dict[str, Any]:
+        total_row = self.conn.execute(
+            """
+            SELECT COUNT(DISTINCT p.id) AS total_posts
+            FROM dataset_posts dp
+            JOIN posts p ON p.id = dp.post_id
+            WHERE dp.dataset_id = ? AND p.is_retweet = 0
+            """,
+            (dataset_id,),
+        ).fetchone()
+        total_posts = int(total_row["total_posts"]) if total_row else 0
+
+        by_source = self.conn.execute(
+            """
+            SELECT pa.provider, pa.model, COUNT(*) AS cnt
+            FROM dataset_posts dp
+            JOIN posts p ON p.id = dp.post_id
+            JOIN post_annotations pa ON pa.post_id = p.id
+            WHERE dp.dataset_id = ? AND p.is_retweet = 0 AND pa.schema_version = ?
+            GROUP BY pa.provider, pa.model
+            ORDER BY cnt DESC
+            """,
+            (dataset_id, schema_version),
+        ).fetchall()
+
+        annotated_posts = sum(int(r["cnt"]) for r in by_source)
+        return {
+            "total_posts": total_posts,
+            "annotated_posts": annotated_posts,
+            "unannotated_posts": max(0, total_posts - annotated_posts),
+            "coverage_pct": round(100.0 * annotated_posts / total_posts, 1) if total_posts else 0.0,
+            "sources": [
+                {"provider": str(r["provider"]), "model": str(r["model"]), "count": int(r["cnt"])}
+                for r in by_source
+            ],
+        }
 
     # ---- Fetch Runs & Usage ----
 

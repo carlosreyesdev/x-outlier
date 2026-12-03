@@ -68,6 +68,27 @@ uv run outlier playbooks                    # list saved playbooks
    ```
    `outlier` always keeps mutable state (`data/`, `reports/`, `playbooks/`) strictly in the current working directory (while reading `.env` and `regions.toml` with fallback to `OUTLIER_HOME`/repo). `outlier wipe` verifies that `data/outlier.db` carries Outlier's SQLite `application_id` before removing anything, and preserves `.env` and `regions.toml`.
 
+## Semantic Enrichment (Optional)
+
+By default, Outlier scores and computes structural lifts deterministically at $0. To upgrade keyword heuristics into full LLM semantic features (hook archetype, content format, specificity, concrete proof, semantic engagement/rage-bait filtering) cached permanently in SQLite (`post_annotations`):
+
+- **Agent-in-the-loop (zero extra API keys):**
+  ```bash
+  uv run outlier annotate status demo-tech-es
+  uv run outlier annotate export demo-tech-es --limit 40
+  # Classify the sanitized <untrusted_post> batch and import JSON:
+  uv run outlier annotate import demo-tech-es --file annotations.json
+  ```
+- **Standalone CLI (Ollama local at $0 or any OpenAI-compatible API):**
+  ```bash
+  # Local Ollama ($0, no API key required):
+  uv run outlier enrich demo-tech-es --base-url http://localhost:11434/v1 --model qwen2.5:7b
+
+  # Remote OpenAI-compatible API (reads OUTLIER_LLM_API_KEY / OPENAI_API_KEY from .env):
+  uv run outlier enrich demo-tech-es --dry-run
+  uv run outlier enrich demo-tech-es --max-cost 0.10
+  ```
+
 ## Linking the Agent Skill to Pi
 
 When ready to expose the `outlier` skill to Pi:

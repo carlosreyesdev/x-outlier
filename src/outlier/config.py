@@ -6,6 +6,7 @@ import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import urlparse
 
 from dotenv import dotenv_values
 
@@ -133,6 +134,31 @@ class PricingConfig:
 
 
 @dataclass(frozen=True)
+class LlmConfig:
+    """OpenAI-compatible LLM settings for standalone `outlier enrich`."""
+
+    base_url: str = "https://api.openai.com/v1"
+    api_key: str | None = None
+    model: str = "gpt-4o-mini"
+    input_cost_per_1m: float = 0.15
+    output_cost_per_1m: float = 0.60
+
+    @property
+    def is_local(self) -> bool:
+        host = (urlparse(self.base_url).hostname or "").lower()
+        return host in ("localhost", "127.0.0.1", "::1", "0.0.0.0")
+
+    def estimate_cost(self, *, input_tokens: int, output_tokens: int) -> float:
+        if self.is_local:
+            return 0.0
+        cost = (
+            (input_tokens / 1_000_000.0) * self.input_cost_per_1m
+            + (output_tokens / 1_000_000.0) * self.output_cost_per_1m
+        )
+        return round(cost, 6)
+
+
+@dataclass(frozen=True)
 class Settings:
     home_dir: Path
     workspace_dir: Path
@@ -144,6 +170,7 @@ class Settings:
     default_max_cost_usd: float
     default_max_posts: int
     pricing: PricingConfig
+    llm: LlmConfig = LlmConfig()
 
     def report_path(
         self,
@@ -278,6 +305,14 @@ def load_settings(
         count_request=_cfg_float(env, "X_COST_PER_COUNT_REQUEST", 0.005),
     )
 
+    llm_config = LlmConfig(
+        base_url=env.get("OUTLIER_LLM_BASE_URL", "https://api.openai.com/v1").rstrip("/"),
+        api_key=env.get("OUTLIER_LLM_API_KEY") or env.get("OPENAI_API_KEY") or None,
+        model=env.get("OUTLIER_LLM_MODEL", "gpt-4o-mini"),
+        input_cost_per_1m=_cfg_float(env, "OUTLIER_LLM_INPUT_COST_PER_1M", 0.15),
+        output_cost_per_1m=_cfg_float(env, "OUTLIER_LLM_OUTPUT_COST_PER_1M", 0.60),
+    )
+
     return Settings(
         home_dir=home_dir,
         workspace_dir=workspace_dir,
@@ -289,4 +324,5 @@ def load_settings(
         default_max_cost_usd=_cfg_float(env, "OUTLIER_DEFAULT_MAX_COST_USD", 1.00),
         default_max_posts=_cfg_int(env, "OUTLIER_DEFAULT_MAX_POSTS", 100),
         pricing=pricing,
+        llm=llm_config,
     )

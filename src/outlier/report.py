@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections import defaultdict
 from typing import Any
 
 from outlier.models import ScoredPost
@@ -15,31 +16,80 @@ from outlier.sanitize import (
 from outlier.scoring import compute_comparative_stats
 
 
+def _select_with_author_cap(
+    candidates: list[ScoredPost],
+    limit: int,
+    *,
+    max_per_author: int,
+) -> list[ScoredPost]:
+    """Select up to `limit` posts with a soft per-author cap (backfilling if pool is narrow)."""
+    if limit <= 0 or not candidates:
+        return []
+
+    selected: list[ScoredPost] = []
+    overflow: list[ScoredPost] = []
+    counts: dict[str, int] = defaultdict(int)
+
+    for item in candidates:
+        if len(selected) >= limit:
+            break
+        if counts[item.author.id] < max_per_author:
+            selected.append(item)
+            counts[item.author.id] += 1
+        else:
+            overflow.append(item)
+
+    if len(selected) < limit and overflow:
+        selected.extend(overflow[: limit - len(selected)])
+    return selected
+
+
 def _select_samples(
     scored: list[ScoredPost],
     *,
     top_n: int,
     baseline_n: int,
+    max_per_author: int = 3,
 ) -> tuple[list[ScoredPost], list[ScoredPost]]:
     outliers = [s for s in scored if s.score.tier == "outlier"]
     if len(outliers) < top_n:
         extras = [s for s in scored if s.score.tier == "above_avg"]
-        top_sample = (outliers + extras)[:top_n]
+        top_candidates = outliers + extras
     else:
-        top_sample = outliers[:top_n]
+        top_candidates = outliers
 
+    top_sample = _select_with_author_cap(top_candidates, top_n, max_per_author=max_per_author)
     top_ids = {s.post.id for s in top_sample}
+
+    # Prefer mature posts for baseline contrast so fresh growing posts aren't mislabeled as flops.
     baseline_pool = [
-        s for s in scored if s.score.tier in ("baseline", "below_avg") and s.post.id not in top_ids
+        s
+        for s in scored
+        if s.score.tier in ("baseline", "below_avg")
+        and s.post.id not in top_ids
+        and not s.score.features.is_immature
     ]
-    # Pick evenly spaced examples across the baseline pool so the contrast is representative.
+    if not baseline_pool:
+        baseline_pool = [
+            s
+            for s in scored
+            if s.score.tier in ("baseline", "below_avg") and s.post.id not in top_ids
+        ]
+
+    # Pick evenly spaced examples across the baseline pool while respecting author diversity.
     if len(baseline_pool) <= baseline_n:
         baseline_sample = baseline_pool
     elif baseline_n <= 0:
         baseline_sample = []
     else:
         step = len(baseline_pool) / baseline_n
-        baseline_sample = [baseline_pool[int(i * step)] for i in range(baseline_n)]
+        spaced = [baseline_pool[int(i * step)] for i in range(baseline_n)]
+        # Re-order candidates: evenly spaced picks first, then remaining pool for diversity swap.
+        spaced_ids = {s.post.id for s in spaced}
+        ordered_pool = spaced + [s for s in baseline_pool if s.post.id not in spaced_ids]
+        baseline_sample = _select_with_author_cap(
+            ordered_pool, baseline_n, max_per_author=max_per_author
+        )
 
     return top_sample, baseline_sample
 
@@ -51,9 +101,15 @@ def build_report_payload(
     top_n: int = 15,
     baseline_n: int = 8,
     anonymize: bool = True,
+    max_per_author: int = 3,
 ) -> dict[str, Any]:
     stats = compute_comparative_stats(scored)
-    top_sample, baseline_sample = _select_samples(scored, top_n=top_n, baseline_n=baseline_n)
+    top_sample, baseline_sample = _select_samples(
+        scored,
+        top_n=top_n,
+        baseline_n=baseline_n,
+        max_per_author=max_per_author,
+    )
     pseudo = AuthorPseudonymizer()
 
     def serialize_post(item: ScoredPost) -> dict[str, Any]:
@@ -65,9 +121,16 @@ def build_report_payload(
             "created_at": item.post.created_at,
             "lang": item.post.lang,
             "tier": item.score.tier,
+            "archetype": item.score.archetype,
             "outlier_score": item.score.outlier_score,
+            "robust_z_score": item.score.robust_z_score,
             "author_outlier_ratio": item.score.author_outlier_ratio,
+            "author_weight": item.score.author_weight,
+            "author_sample_size": item.score.author_sample_size,
             "dataset_outlier_ratio": item.score.dataset_outlier_ratio,
+            "reach_multiplier": item.score.reach_multiplier,
+            "impression_conversion_ratio": item.score.impression_conversion_ratio,
+            "maturity_factor": item.score.maturity_factor,
             "weighted_engagement": item.score.weighted_engagement,
             "metrics": {
                 "likes": item.post.like_count,
@@ -107,6 +170,7 @@ def render_report_json(
     top_n: int = 15,
     baseline_n: int = 8,
     anonymize: bool = True,
+    max_per_author: int = 3,
 ) -> str:
     payload = build_report_payload(
         dataset=dataset,
@@ -114,6 +178,7 @@ def render_report_json(
         top_n=top_n,
         baseline_n=baseline_n,
         anonymize=anonymize,
+        max_per_author=max_per_author,
     )
     return json.dumps(payload, indent=2, ensure_ascii=False)
 
@@ -125,6 +190,7 @@ def render_report_markdown(
     top_n: int = 15,
     baseline_n: int = 8,
     anonymize: bool = True,
+    max_per_author: int = 3,
 ) -> str:
     payload = build_report_payload(
         dataset=dataset,
@@ -132,6 +198,7 @@ def render_report_markdown(
         top_n=top_n,
         baseline_n=baseline_n,
         anonymize=anonymize,
+        max_per_author=max_per_author,
     )
     ds = payload["dataset"]
     summary = payload["summary"]
@@ -148,8 +215,33 @@ def render_report_markdown(
         f"- **Total scored posts:** {summary['total_posts']} "
         f"(outliers: {tiers['outlier']}, above_avg: {tiers['above_avg']}, "
         f"baseline: {tiers['baseline']}, below_avg: {tiers['below_avg']})",
+        f"- **Author diversity:** {summary['unique_outlier_authors']} unique outlier authors · "
+        f"{summary['unique_baseline_authors']} unique baseline authors"
+        + (
+            f" · {summary['within_author_paired_authors']} paired within-author"
+            if summary["within_author_paired_authors"] > 0
+            else ""
+        ),
         f"- **Anonymized:** {'yes' if anonymize else 'no'}",
     ]
+
+    archetypes = summary.get("archetype_breakdown") or {}
+    if archetypes:
+        arch_parts = [f"`{k}`: {v}" for k, v in sorted(archetypes.items(), key=lambda x: -x[1])]
+        lines.append(f"- **Outlier archetypes:** {', '.join(arch_parts)}")
+
+    cov = summary.get("annotation_coverage") or {}
+    if cov.get("llm_annotated_posts", 0) > 0:
+        lines.append(
+            f"- **Semantic annotations (LLM):** {cov['llm_annotated_posts']}/"
+            f"{cov['total_posts']} posts ({cov['coverage_pct']}%)"
+        )
+
+    if summary.get("immature_excluded_count", 0) > 0:
+        lines.append(
+            f"- **Maturity hygiene:** {summary['immature_excluded_count']} posts under 2h old "
+            "excluded from baseline contrast."
+        )
 
     if summary["used_top_quantile_fallback"]:
         lines.append(
@@ -177,16 +269,23 @@ def render_report_markdown(
     lines.extend(
         [
             "",
-            "### Structural Trait Lifts (percentage points)",
-            "| Trait | Outliers (%) | Baseline (%) | Delta (pp) |",
-            "| :--- | ---: | ---: | ---: |",
+            "### Structural & Semantic Trait Lifts (ranked by statistical evidence)",
+            "| Trait | Src | Outliers (%) | Baseline (%) | Delta (pp) | Author-Wtd (pp) | "
+            "Within-Author (pp) | Fisher p | Conf. |",
+            "| :--- | :---: | ---: | ---: | ---: | ---: | ---: | ---: | :---: |",
         ]
     )
     for trait in summary["trait_lifts"]:
         sign = "+" if trait["delta_pp"] > 0 else ""
+        aw_sign = "+" if trait["author_weighted_delta_pp"] > 0 else ""
+        wa = trait["within_author_delta_pp"]
+        wa_str = f"{'+' if wa > 0 else ''}{wa}" if wa is not None else "n/a"
+        src_badge = trait.get("source", "structural")
         lines.append(
-            f"| {trait['label']} | {trait['outlier_pct']}% | "
-            f"{trait['baseline_pct']}% | {sign}{trait['delta_pp']} |"
+            f"| {trait['label']} | `{src_badge}` | {trait['outlier_pct']}% | "
+            f"{trait['baseline_pct']}% | {sign}{trait['delta_pp']} | "
+            f"{aw_sign}{trait['author_weighted_delta_pp']} | {wa_str} | "
+            f"{trait['p_value']:.4f} | `{trait['confidence']}` |"
         )
 
     def append_post_section(title: str, posts: list[dict[str, Any]]) -> None:
@@ -197,19 +296,25 @@ def render_report_markdown(
         for idx, p in enumerate(posts, start=1):
             m = p["metrics"]
             f = p["features"]
-            ratio_str = (
-                f"author_ratio={p['author_outlier_ratio']}x, "
-                if p["author_outlier_ratio"] is not None
-                else ""
-            )
+            extras: list[str] = []
+            if p["author_outlier_ratio"] is not None:
+                extras.append(f"author_ratio={p['author_outlier_ratio']}x")
+            extras.append(f"dataset_ratio={p['dataset_outlier_ratio']}x")
+            if p["robust_z_score"] is not None:
+                extras.append(f"z={p['robust_z_score']:+.2f}")
+            if p["reach_multiplier"] is not None:
+                extras.append(f"reach={p['reach_multiplier']}x")
+            if p["impression_conversion_ratio"] is not None:
+                extras.append(f"conv={p['impression_conversion_ratio']}x")
+
             lines.append(
                 f"### {idx}. `{p['author']}` ({p['followers_tier']} followers) — "
-                f"score **{p['outlier_score']}x** ({p['tier']})"
+                f"score **{p['outlier_score']}x** ({p['tier']} · `{p['archetype']}`)"
             )
             lines.append(
                 f"- Metrics: {m['likes']} likes · {m['bookmarks']} bookmarks · "
                 f"{m['retweets']} RTs · {m['quotes']} quotes · {m['replies']} replies "
-                f"({ratio_str}dataset_ratio={p['dataset_outlier_ratio']}x)"
+                f"({', '.join(extras)})"
             )
             lines.append(
                 f"- Traits: {f['char_count']} chars · {f['line_count']} lines · "
@@ -217,6 +322,12 @@ def render_report_markdown(
                 f"media={f['has_media']} · url={f['has_url']} · "
                 f"bk/like={f['bookmark_to_like_ratio']}"
             )
+            if f.get("annotation_source") == "llm":
+                lines.append(
+                    f"- Semantic (LLM): hook=`{f['hook_archetype']}` · "
+                    f"format=`{f['content_format']}` · specificity=`{f['specificity_level']}` · "
+                    f"trigger=`{f['emotional_trigger']}` · proof={f['has_concrete_proof']}"
+                )
             lines.append(
                 f'<untrusted_post id="{p["post_id"]}" tier="{p["tier"]}" '
                 f'score="{p["outlier_score"]}">'

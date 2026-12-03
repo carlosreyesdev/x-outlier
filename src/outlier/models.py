@@ -7,6 +7,42 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 Tier = Literal["outlier", "above_avg", "baseline", "below_avg"]
+OutlierArchetype = Literal[
+    "saveable",
+    "shareable",
+    "debate",
+    "controversy",
+    "balanced",
+    "low_signal",
+]
+HookArchetype = Literal[
+    "contrarian",
+    "personal_story",
+    "data_claim",
+    "question",
+    "how_to",
+    "news",
+    "observation",
+]
+ContentFormat = Literal[
+    "framework",
+    "teardown",
+    "checklist",
+    "opinion",
+    "anecdote",
+    "announcement",
+    "joke",
+]
+SpecificityLevel = Literal["high", "medium", "low"]
+EmotionalTrigger = Literal[
+    "curiosity",
+    "utility",
+    "validation",
+    "controversy",
+    "aspiration",
+    "neutral",
+]
+AnnotationSource = Literal["llm", "heuristic"]
 
 
 class UserRecord(BaseModel):
@@ -71,29 +107,89 @@ class StructuralFeatures(BaseModel):
     has_cta: bool
     has_media: bool
     media_types: list[str] = Field(default_factory=list)
+    has_photo: bool = False
+    has_video: bool = False
+    media_count: int = 0
     has_url: bool
     is_long_form: bool
     is_quote: bool
     is_thread_root: bool
+    hashtag_count: int = 0
+    mention_count: int = 0
+    has_hashtags: bool = False
+    has_mentions: bool = False
+    blank_line_ratio: float = 0.0
+    is_engagement_bait: bool = False
+    is_ratioed: bool = False
+    age_hours: float | None = None
+    is_immature: bool = False
+    author_verified: bool = False
     bookmark_to_like_ratio: float
     reply_to_like_ratio: float
     share_to_like_ratio: float
+    bookmark_to_like_smoothed: float = 0.0
+    share_to_like_smoothed: float = 0.0
+    reply_to_like_smoothed: float = 0.0
     hour_utc: int | None = None
     day_of_week: str | None = None
     region_match: str = "untagged"
+    annotation_source: AnnotationSource = "heuristic"
+    hook_archetype: HookArchetype | None = None
+    content_format: ContentFormat | None = None
+    specificity_level: SpecificityLevel | None = None
+    emotional_trigger: EmotionalTrigger | None = None
+    has_concrete_proof: bool | None = None
+    is_rage_bait_semantic: bool | None = None
+
+
+class SemanticAnnotation(BaseModel):
+    """Strict LLM semantic classification for a single post."""
+
+    post_id: str
+    hook_archetype: HookArchetype
+    content_format: ContentFormat
+    is_contrarian: bool = False
+    is_personal_experience: bool = False
+    has_concrete_proof: bool = False
+    specificity_level: SpecificityLevel = "medium"
+    emotional_trigger: EmotionalTrigger = "neutral"
+    has_cta: bool = False
+    is_engagement_bait: bool = False
+    is_rage_bait: bool = False
+    bait_reason: str = ""
+
+
+class PostAnnotationRecord(BaseModel):
+    """Persisted semantic annotation linked to a post's content hash."""
+
+    post_id: str
+    text_hash: str
+    schema_version: int = 1
+    provider: str = "agent"
+    model: str = "external"
+    annotation: SemanticAnnotation
+    annotated_at: str = ""
 
 
 class PostScoreRecord(BaseModel):
     dataset_id: int
     post_id: str
     weighted_engagement: float
+    effective_weighted_engagement: float | None = None
     engagement_rate: float
     impression_engagement_rate: float | None = None
+    reach_multiplier: float | None = None
+    impression_conversion_ratio: float | None = None
+    maturity_factor: float = 1.0
     author_median_engagement: float | None = None
     author_outlier_ratio: float | None = None
+    author_weight: float = 0.0
+    author_sample_size: int = 0
     dataset_outlier_ratio: float
+    robust_z_score: float | None = None
     outlier_score: float
     tier: Tier
+    archetype: OutlierArchetype = "balanced"
     features: StructuralFeatures
     scored_at: str = ""
 

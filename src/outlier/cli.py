@@ -5,10 +5,11 @@ from __future__ import annotations
 import json
 import shutil
 import sys
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Annotated
 
+import httpx
 import typer
 from rich.console import Console
 from rich.panel import Panel
@@ -16,6 +17,7 @@ from rich.table import Table
 
 from outlier.config import (
     REPORT_FORMAT_EXTENSIONS,
+    LlmConfig,
     list_safe_artifacts,
     load_settings,
     resolve_artifact_path,
@@ -27,6 +29,16 @@ from outlier.models import FetchRunSummary, UserRecord
 from outlier.regions import RegionProfile, apply_region_to_query, get_region, load_regions
 from outlier.report import render_report_json, render_report_markdown
 from outlier.scoring import compute_comparative_stats, score_dataset
+from outlier.semantic import (
+    ANNOTATION_SCHEMA_VERSION,
+    LlmAnnotatorClient,
+    LlmApiError,
+    estimate_enrichment,
+    parse_annotation_payload,
+    post_text_hash,
+    render_annotation_export,
+    select_posts_for_annotation,
+)
 from outlier.x_client import XApiClient, XApiError
 
 app = typer.Typer(
@@ -44,8 +56,14 @@ playbooks_app = typer.Typer(
     help="List, inspect, locate, and save playbooks in playbooks/.",
     invoke_without_command=True,
 )
+annotate_app = typer.Typer(
+    name="annotate",
+    help="Agent-in-the-loop semantic annotation (export -> classify -> import).",
+    no_args_is_help=True,
+)
 app.add_typer(reports_app, name="reports")
 app.add_typer(playbooks_app, name="playbooks")
+app.add_typer(annotate_app, name="annotate")
 console = Console()
 err_console = Console(stderr=True)
 
@@ -55,6 +73,40 @@ def _open_db(db_path: Path | None) -> OutlierDB:
     db = OutlierDB(settings.db_path)
     db.init_schema()
     return db
+
+
+def _score_and_save(
+    database: OutlierDB,
+    dataset_id: int,
+    *,
+    region: RegionProfile | None,
+    outlier_threshold: float = 2.2,
+) -> list:
+    items = database.get_dataset_posts(dataset_id)
+    if not items:
+        return []
+    author_history = database.get_author_historical_posts([it.author.id for it in items])
+    raw_annotations = database.get_annotations_for_posts(
+        [it.post.id for it in items],
+        schema_version=ANNOTATION_SCHEMA_VERSION,
+    )
+    # Only apply annotations whose text_hash still matches the stored post text.
+    valid_annotations = {
+        it.post.id: raw_annotations[it.post.id].annotation
+        for it in items
+        if it.post.id in raw_annotations
+        and raw_annotations[it.post.id].text_hash == post_text_hash(it.post.text)
+    }
+    scores = score_dataset(
+        dataset_id,
+        items,
+        region=region,
+        outlier_threshold=outlier_threshold,
+        author_history=author_history,
+        annotations=valid_annotations or None,
+    )
+    database.save_scores(dataset_id, scores)
+    return scores
 
 
 def _parse_accounts(raw: str | None) -> list[str]:
@@ -220,9 +272,7 @@ def demo(
         )
         database.upsert_users(users)
         total, inserted = database.upsert_posts(dataset_id, posts)
-        items = database.get_dataset_posts(dataset_id)
-        scores = score_dataset(dataset_id, items, region=region_profile)
-        database.save_scores(dataset_id, scores)
+        _score_and_save(database, dataset_id, region=region_profile)
         scored = database.get_scored_posts(dataset_id)
 
     stats = compute_comparative_stats(scored)
@@ -472,6 +522,13 @@ def fetch(
         str,
         typer.Option("--sort", help="Search sort order: relevancy or recency."),
     ] = "relevancy",
+    min_age_hours: Annotated[
+        float,
+        typer.Option(
+            "--min-age-hours",
+            help="Exclude posts newer than N hours (sets end_time so posts have matured).",
+        ),
+    ] = 0.0,
     exclude_retweets: Annotated[bool, typer.Option(help="Exclude retweets.")] = True,
     exclude_replies: Annotated[bool, typer.Option(help="Exclude replies.")] = True,
     incremental: Annotated[
@@ -509,6 +566,15 @@ def fetch(
         err_console.print("[red]Error:[/red] --sort must be 'relevancy' or 'recency'.")
         raise typer.Exit(code=2)
 
+    if min_age_hours < 0:
+        err_console.print("[red]Error:[/red] --min-age-hours must be >= 0.")
+        raise typer.Exit(code=2)
+
+    end_time_iso: str | None = None
+    if min_age_hours > 0:
+        end_dt = datetime.now(UTC) - timedelta(hours=min_age_hours)
+        end_time_iso = end_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+
     settings = load_settings(db_path_override=db)
     pricing = settings.pricing
     budget_limit = max_cost if max_cost is not None else settings.default_max_cost_usd
@@ -523,12 +589,24 @@ def fetch(
             exclude_replies=exclude_replies,
         )
         est_cost = pricing.estimate_fetch(posts=post_limit, users=int(round(post_limit * 0.75)))
+        age_line = (
+            f"\nMin post age: {min_age_hours:g}h (end_time={end_time_iso})"
+            if end_time_iso
+            else ""
+        )
+        relevancy_note = (
+            "\n[dim]Tip: --sort relevancy biases baselines upward; pass --min-age-hours 6 "
+            "or use --accounts for unbiased baselines.[/dim]"
+            if sort_order == "relevancy" and min_age_hours == 0
+            else ""
+        )
         plan_text = (
             f"Dataset: [bold]{dataset}[/bold]\n"
             f"Endpoint: GET /2/tweets/search/recent\n"
             f"Query: [cyan]{effective_query}[/cyan]\n"
             f"Max posts: {post_limit} | Hard budget cap: [bold]${budget_limit:.2f}[/bold]\n"
             f"Est. cost (if full): ~${est_cost:.3f}"
+            f"{age_line}{relevancy_note}"
         )
     else:
         handle_list = _parse_accounts(accounts)
@@ -539,12 +617,18 @@ def fetch(
             posts=len(handle_list) * posts_per_account,
             users=len(handle_list),
         )
+        age_line = (
+            f"\nMin post age: {min_age_hours:g}h (end_time={end_time_iso})"
+            if end_time_iso
+            else ""
+        )
         plan_text = (
             f"Dataset: [bold]{dataset}[/bold]\n"
             f"Endpoints: GET /2/users/by + GET /2/users/{{id}}/tweets\n"
             f"Accounts ({len(handle_list)}): {', '.join('@' + h for h in handle_list)}\n"
             f"Posts/account: {posts_per_account} | Incremental: {incremental}\n"
             f"Hard budget cap: [bold]${budget_limit:.2f}[/bold] | Upper est: ~${est_cost:.3f}"
+            f"{age_line}"
         )
 
     console.print(Panel.fit(plan_text, title="Fetch Plan"))
@@ -582,6 +666,7 @@ def fetch(
                     max_posts=post_limit,
                     max_cost_usd=budget_limit,
                     sort_order=sort_order,
+                    end_time=end_time_iso,
                 )
             except XApiError as exc:
                 database.record_fetch_run(
@@ -671,6 +756,7 @@ def fetch(
                         max_cost_usd=remaining_budget,
                         exclude=exclude_param,
                         since_id=since_id,
+                        end_time=end_time_iso,
                     )
                 except XApiError as exc:
                     err_console.print(f"[yellow]Warning (@{user.username}):[/yellow] {exc}")
@@ -705,9 +791,7 @@ def fetch(
             )
 
         if auto_score:
-            items = database.get_dataset_posts(dataset_id)
-            scores = score_dataset(dataset_id, items, region=region_profile)
-            database.save_scores(dataset_id, scores)
+            scores = _score_and_save(database, dataset_id, region=region_profile)
             outlier_cnt = sum(1 for s in scores if s.tier == "outlier")
             console.print(
                 f"Scored {len(scores)} posts locally ($0) → "
@@ -738,18 +822,16 @@ def score(
         region_code = region or ds.get("region")
         region_profile = _resolve_region(region_code) if region_code else None
 
-        items = database.get_dataset_posts(int(ds["id"]))
-        if not items:
-            err_console.print(f"[yellow]Dataset '{dataset}' has no non-retweet posts.[/yellow]")
-            raise typer.Exit(code=0)
-
-        scores = score_dataset(
+        scores = _score_and_save(
+            database,
             int(ds["id"]),
-            items,
             region=region_profile,
             outlier_threshold=threshold,
         )
-        database.save_scores(int(ds["id"]), scores)
+        if not scores:
+            err_console.print(f"[yellow]Dataset '{dataset}' has no non-retweet posts.[/yellow]")
+            raise typer.Exit(code=0)
+
         scored = database.get_scored_posts(int(ds["id"]))
 
     stats = compute_comparative_stats(scored)
@@ -764,6 +846,7 @@ def score(
     top_table = Table(title=f"Top {min(top, len(scored))} Scored Posts")
     top_table.add_column("Score", justify="right", style="bold green")
     top_table.add_column("Tier", no_wrap=True)
+    top_table.add_column("Type", style="cyan", no_wrap=True)
     top_table.add_column("Author")
     top_table.add_column("Followers", justify="right")
     top_table.add_column("Likes", justify="right")
@@ -777,6 +860,7 @@ def score(
         top_table.add_row(
             f"{item.score.outlier_score:.2f}x",
             item.score.tier,
+            item.score.archetype,
             f"@{item.author.username}",
             f"{item.author.followers_count:,}",
             str(item.post.like_count),
@@ -787,21 +871,409 @@ def score(
 
     lift_table = Table(title="Strongest Structural Lifts (Outliers vs Baseline)")
     lift_table.add_column("Trait")
+    lift_table.add_column("Src", style="magenta", justify="center")
     lift_table.add_column("Outliers", justify="right")
     lift_table.add_column("Baseline", justify="right")
     lift_table.add_column("Delta", justify="right")
+    lift_table.add_column("Fisher p", justify="right")
+    lift_table.add_column("Conf.", justify="center")
 
-    for trait in stats["trait_lifts"][:7]:
+    for trait in stats["trait_lifts"][:8]:
         delta = trait["delta_pp"]
         color = "green" if delta > 0 else ("red" if delta < 0 else "white")
         sign = "+" if delta > 0 else ""
         lift_table.add_row(
             trait["label"],
+            str(trait.get("source", "structural")),
             f"{trait['outlier_pct']}%",
             f"{trait['baseline_pct']}%",
             f"[{color}]{sign}{delta} pp[/{color}]",
+            f"{trait['p_value']:.4f}",
+            str(trait["confidence"]),
         )
     console.print(lift_table)
+
+    cov = stats.get("annotation_coverage") or {}
+    if cov.get("llm_annotated_posts", 0) > 0:
+        console.print(
+            f"[dim]Semantic annotations (LLM): {cov['llm_annotated_posts']}/"
+            f"{cov['total_posts']} posts ({cov['coverage_pct']}%)[/dim]"
+        )
+
+
+def _load_or_init_scored_dataset(
+    database: OutlierDB,
+    dataset: str,
+) -> tuple[dict, list]:
+    ds = database.get_dataset(dataset)
+    if ds is None:
+        err_console.print(f"[red]Error:[/red] Dataset '{dataset}' not found.")
+        raise typer.Exit(code=1)
+
+    dataset_id = int(ds["id"])
+    scored = database.get_scored_posts(dataset_id)
+    if not scored:
+        region_profile = _resolve_region(ds["region"]) if ds.get("region") else None
+        scores = _score_and_save(database, dataset_id, region=region_profile)
+        if not scores:
+            err_console.print(f"[yellow]Dataset '{dataset}' has no non-retweet posts.[/yellow]")
+            raise typer.Exit(code=1)
+        scored = database.get_scored_posts(dataset_id)
+    return ds, scored
+
+
+@annotate_app.command("status")
+def annotate_status(
+    dataset: Annotated[str, typer.Argument(help="Dataset name.")],
+    as_json: Annotated[bool, typer.Option("--json", help="Output JSON.")] = False,
+    db: Annotated[Path | None, typer.Option("--db", help="SQLite database path.")] = None,
+) -> None:
+    """Show cached LLM semantic annotation coverage for a dataset."""
+    with _open_db(db) as database:
+        ds = database.get_dataset(dataset)
+        if ds is None:
+            err_console.print(f"[red]Error:[/red] Dataset '{dataset}' not found.")
+            raise typer.Exit(code=1)
+        summary = database.get_dataset_annotation_summary(
+            int(ds["id"]), schema_version=ANNOTATION_SCHEMA_VERSION
+        )
+
+    if as_json:
+        typer.echo(json.dumps({"dataset": dataset, **summary}, indent=2, ensure_ascii=False))
+        return
+
+    src_lines = (
+        "\n".join(
+            f"  - {s['provider']} / {s['model']}: {s['count']} posts" for s in summary["sources"]
+        )
+        or "  (none yet)"
+    )
+    console.print(
+        Panel.fit(
+            f"[bold]Dataset:[/bold] {dataset}\n"
+            f"[bold]Annotated:[/bold] {summary['annotated_posts']}/{summary['total_posts']} "
+            f"({summary['coverage_pct']}%)\n"
+            f"[bold]Unannotated:[/bold] {summary['unannotated_posts']}\n"
+            f"[bold]Sources:[/bold]\n{src_lines}",
+            title="Semantic Annotation Coverage",
+        )
+    )
+
+
+@annotate_app.command("export")
+def annotate_export(
+    dataset: Annotated[str, typer.Argument(help="Dataset name.")],
+    limit: Annotated[
+        int,
+        typer.Option("--limit", help="Max posts to export (balanced outliers + baseline)."),
+    ] = 40,
+    include_all: Annotated[
+        bool,
+        typer.Option("--all", help="Export all unannotated posts instead of a balanced subset."),
+    ] = False,
+    force: Annotated[
+        bool,
+        typer.Option("--force", help="Include posts that already have cached annotations."),
+    ] = False,
+    fmt: Annotated[
+        str,
+        typer.Option("--format", "-f", help="Export format: markdown or json."),
+    ] = "markdown",
+    out: Annotated[
+        Path | None,
+        typer.Option("--out", "-o", help="Write export to a file instead of stdout."),
+    ] = None,
+    db: Annotated[Path | None, typer.Option("--db", help="SQLite database path.")] = None,
+) -> None:
+    """Export sanitized candidate posts + strict schema for agent-in-the-loop classification."""
+    fmt_norm = fmt.strip().lower()
+    if fmt_norm not in ("markdown", "json"):
+        err_console.print("[red]Error:[/red] --format must be 'markdown' or 'json'.")
+        raise typer.Exit(code=2)
+
+    with _open_db(db) as database:
+        _, scored = _load_or_init_scored_dataset(database, dataset)
+        cached = database.get_annotations_for_posts(
+            [s.post.id for s in scored],
+            schema_version=ANNOTATION_SCHEMA_VERSION,
+        )
+        existing_hashes = {pid: rec.text_hash for pid, rec in cached.items()}
+
+    candidates = select_posts_for_annotation(
+        scored,
+        existing_hashes=existing_hashes,
+        limit=0 if include_all else limit,
+        include_all=include_all,
+        force=force,
+    )
+
+    if not candidates:
+        if fmt_norm == "json":
+            typer.echo(
+                json.dumps(
+                    {
+                        "dataset": dataset,
+                        "schema_version": ANNOTATION_SCHEMA_VERSION,
+                        "posts": [],
+                    },
+                    indent=2,
+                )
+            )
+        else:
+            console.print(
+                f"[green]All selected posts in '{dataset}' already have cached "
+                "annotations.[/green] Pass --force to re-export."
+            )
+        return
+
+    rendered = render_annotation_export(dataset_name=dataset, items=candidates, fmt=fmt_norm)
+    if out is not None:
+        out_path = out.expanduser()
+        try:
+            if out_path.is_symlink():
+                raise ValueError(f"{out_path} is a symlink.")
+            validate_safe_dir(out_path.parent, create=True)
+        except ValueError as exc:
+            err_console.print(f"[red]Error:[/red] {exc}")
+            raise typer.Exit(code=1) from exc
+        out_path.write_text(rendered, encoding="utf-8")
+        console.print(f"[green]Exported {len(candidates)} posts to:[/green] {out_path}")
+        return
+
+    typer.echo(rendered)
+
+
+@annotate_app.command("import")
+def annotate_import(
+    dataset: Annotated[str, typer.Argument(help="Dataset name.")],
+    file: Annotated[
+        Path | None,
+        typer.Option("--file", "-f", help="Path to JSON annotations file (defaults to stdin)."),
+    ] = None,
+    provider: Annotated[
+        str, typer.Option("--provider", help="Provider label stored in cache.")
+    ] = "agent",
+    model: Annotated[
+        str, typer.Option("--model", help="Model label stored in cache.")
+    ] = "external",
+    auto_score: Annotated[
+        bool,
+        typer.Option("--auto-score/--no-auto-score", help="Re-score dataset after importing."),
+    ] = True,
+    db: Annotated[Path | None, typer.Option("--db", help="SQLite database path.")] = None,
+) -> None:
+    """Validate and cache semantic JSON annotations into SQLite, then re-score locally ($0)."""
+    if file is not None:
+        src = file.expanduser()
+        if not src.exists() or not src.is_file():
+            err_console.print(f"[red]Error:[/red] File not found: {src}")
+            raise typer.Exit(code=1)
+        raw_text = src.read_text(encoding="utf-8")
+    else:
+        if sys.stdin.isatty():
+            err_console.print(
+                "[red]Error:[/red] Pipe JSON annotations via stdin or pass "
+                "[cyan]--file <path>[/cyan]."
+            )
+            raise typer.Exit(code=2)
+        raw_text = sys.stdin.read()
+
+    if not raw_text.strip():
+        err_console.print("[red]Error:[/red] Annotation input cannot be empty.")
+        raise typer.Exit(code=2)
+
+    with _open_db(db) as database:
+        ds = database.get_dataset(dataset)
+        if ds is None:
+            err_console.print(f"[red]Error:[/red] Dataset '{dataset}' not found.")
+            raise typer.Exit(code=1)
+
+        dataset_id = int(ds["id"])
+        items = database.get_dataset_posts(dataset_id)
+        valid_ids = {it.post.id for it in items}
+        text_hashes = {it.post.id: post_text_hash(it.post.text) for it in items}
+
+        try:
+            records, skipped = parse_annotation_payload(
+                raw_text,
+                valid_post_ids=valid_ids,
+                text_hashes=text_hashes,
+                provider=provider,
+                model=model,
+            )
+        except (ValueError, json.JSONDecodeError) as exc:
+            err_console.print(f"[red]Error:[/red] Invalid annotation JSON: {exc}")
+            raise typer.Exit(code=2) from exc
+
+        if not records:
+            err_console.print(
+                f"[red]Error:[/red] No valid annotations matched posts in '{dataset}' "
+                f"(skipped: {skipped})."
+            )
+            raise typer.Exit(code=1)
+
+        saved = database.upsert_annotations(records)
+        console.print(
+            f"[green]Cached {saved} semantic annotations[/green] for [bold]{dataset}[/bold]"
+            + (f" [yellow](skipped {skipped} invalid/unknown)[/yellow]" if skipped else "")
+        )
+
+        if auto_score:
+            region_profile = _resolve_region(ds["region"]) if ds.get("region") else None
+            scores = _score_and_save(database, dataset_id, region=region_profile)
+            outlier_cnt = sum(1 for s in scores if s.tier == "outlier")
+            console.print(
+                f"Re-scored {len(scores)} posts locally ($0) → "
+                f"[bold green]{outlier_cnt} outliers[/bold green]."
+            )
+
+
+@app.command()
+def enrich(
+    dataset: Annotated[str, typer.Argument(help="Dataset name to semantically enrich.")],
+    limit: Annotated[
+        int,
+        typer.Option("--limit", help="Max posts to enrich (balanced outliers + baseline)."),
+    ] = 40,
+    include_all: Annotated[
+        bool,
+        typer.Option("--all", help="Enrich all unannotated posts in the dataset."),
+    ] = False,
+    force: Annotated[
+        bool,
+        typer.Option("--force", help="Re-annotate posts that already have cached annotations."),
+    ] = False,
+    batch_size: Annotated[
+        int,
+        typer.Option("--batch-size", help="Posts per LLM request."),
+    ] = 12,
+    base_url: Annotated[
+        str | None,
+        typer.Option(
+            "--base-url",
+            help="OpenAI-compatible API base URL (e.g. http://localhost:11434/v1 for Ollama).",
+        ),
+    ] = None,
+    model: Annotated[
+        str | None,
+        typer.Option("--model", "-m", help="Model name (e.g. qwen2.5:7b, gpt-4o-mini)."),
+    ] = None,
+    api_key: Annotated[
+        str | None,
+        typer.Option("--api-key", help="API key override (not needed for local Ollama)."),
+    ] = None,
+    max_cost: Annotated[
+        float,
+        typer.Option("--max-cost", help="Hard USD budget cap for remote LLM calls."),
+    ] = 0.25,
+    auto_score: Annotated[
+        bool,
+        typer.Option("--auto-score/--no-auto-score", help="Re-score dataset after enriching."),
+    ] = True,
+    dry_run: Annotated[
+        bool,
+        typer.Option(
+            "--dry-run",
+            help="Show enrichment plan & estimated cost without calling LLM.",
+        ),
+    ] = False,
+    yes: Annotated[
+        bool,
+        typer.Option("--yes", "-y", help="Skip interactive confirmation prompt."),
+    ] = False,
+    db: Annotated[Path | None, typer.Option("--db", help="SQLite database path.")] = None,
+) -> None:
+    """Enrich a dataset with LLM semantic annotations directly via OpenAI-compatible or Ollama."""
+    settings = load_settings(db_path_override=db)
+    llm_cfg = LlmConfig(
+        base_url=(base_url or settings.llm.base_url).rstrip("/"),
+        api_key=api_key if api_key is not None else settings.llm.api_key,
+        model=model or settings.llm.model,
+        input_cost_per_1m=settings.llm.input_cost_per_1m,
+        output_cost_per_1m=settings.llm.output_cost_per_1m,
+    )
+
+    with _open_db(db) as database:
+        ds, scored = _load_or_init_scored_dataset(database, dataset)
+        dataset_id = int(ds["id"])
+        cached = database.get_annotations_for_posts(
+            [s.post.id for s in scored],
+            schema_version=ANNOTATION_SCHEMA_VERSION,
+        )
+        existing_hashes = {pid: rec.text_hash for pid, rec in cached.items()}
+
+        candidates = select_posts_for_annotation(
+            scored,
+            existing_hashes=existing_hashes,
+            limit=0 if include_all else limit,
+            include_all=include_all,
+            force=force,
+        )
+
+        if not candidates:
+            console.print(
+                f"[green]All selected posts in '{dataset}' already have cached semantic "
+                "annotations.[/green] Zero LLM calls needed."
+            )
+            return
+
+        est = estimate_enrichment(candidates, llm_config=llm_cfg, batch_size=batch_size)
+        cost_label = (
+            "[green]$0.000 (local endpoint)[/green]"
+            if est.is_local
+            else f"[yellow]~${est.estimated_cost_usd:.4f}[/yellow] (cap: ${max_cost:.2f})"
+        )
+        console.print(
+            Panel.fit(
+                f"Dataset: [bold]{dataset}[/bold]\n"
+                f"Endpoint: [cyan]{llm_cfg.base_url}[/cyan] | Model: [bold]{llm_cfg.model}[/bold]\n"
+                f"Posts to annotate: {est.candidate_posts} "
+                f"({est.batches} batches of ≤{batch_size})\n"
+                f"Est. tokens: ~{est.estimated_input_tokens:,} in / "
+                f"~{est.estimated_output_tokens:,} out\n"
+                f"Est. cost: {cost_label}",
+                title="Semantic Enrichment Plan",
+            )
+        )
+
+        if dry_run:
+            console.print("[yellow]Dry run complete — zero LLM calls made.[/yellow]")
+            return
+
+        if not est.is_local and not yes:
+            confirmed = typer.confirm("Proceed with remote LLM enrichment?", default=False)
+            if not confirmed:
+                console.print("Aborted — zero LLM calls made.")
+                raise typer.Exit(code=0)
+
+        try:
+            with LlmAnnotatorClient(llm_cfg) as client:
+                res = client.annotate_posts(
+                    candidates,
+                    batch_size=batch_size,
+                    max_cost_usd=max_cost,
+                )
+        except (ValueError, LlmApiError, httpx.HTTPError) as exc:
+            err_console.print(f"[red]Error:[/red] {exc}")
+            raise typer.Exit(code=1) from exc
+
+        saved = database.upsert_annotations(res.records)
+        console.print(
+            f"[green]Annotated {saved} posts[/green] across {res.batches_completed} batch(es) "
+            f"({res.input_tokens:,} in / {res.output_tokens:,} out tokens · "
+            f"est. [bold]${res.estimated_cost_usd:.4f}[/bold])"
+            + (" [yellow](stopped at budget cap)[/yellow]" if res.budget_capped else "")
+            + (f" [yellow](skipped {res.skipped_items})[/yellow]" if res.skipped_items else "")
+        )
+
+        if auto_score and saved > 0:
+            region_profile = _resolve_region(ds["region"]) if ds.get("region") else None
+            scores = _score_and_save(database, dataset_id, region=region_profile)
+            outlier_cnt = sum(1 for s in scores if s.tier == "outlier")
+            console.print(
+                f"Re-scored {len(scores)} posts locally ($0) → "
+                f"[bold green]{outlier_cnt} outliers[/bold green]."
+            )
 
 
 @app.command()
@@ -816,6 +1288,13 @@ def report(
         int,
         typer.Option("--baseline", help="Number of baseline contrast posts to include."),
     ] = 8,
+    max_per_author: Annotated[
+        int,
+        typer.Option(
+            "--max-per-author",
+            help="Soft cap on posts per author in top/baseline samples to preserve diversity.",
+        ),
+    ] = 3,
     anonymize: Annotated[
         bool,
         typer.Option("--anonymize/--no-anonymize", help="Anonymize handles in exported report."),
@@ -882,13 +1361,11 @@ def report(
 
         scored = database.get_scored_posts(int(ds["id"]))
         if not scored:
-            items = database.get_dataset_posts(int(ds["id"]))
-            if not items:
+            region_profile = _resolve_region(ds["region"]) if ds.get("region") else None
+            scores = _score_and_save(database, int(ds["id"]), region=region_profile)
+            if not scores:
                 err_console.print(f"[yellow]Dataset '{dataset}' has no posts.[/yellow]")
                 raise typer.Exit(code=1)
-            region_profile = _resolve_region(ds["region"]) if ds.get("region") else None
-            scores = score_dataset(int(ds["id"]), items, region=region_profile)
-            database.save_scores(int(ds["id"]), scores)
             scored = database.get_scored_posts(int(ds["id"]))
 
     if fmt_norm == "json":
@@ -898,6 +1375,7 @@ def report(
             top_n=top,
             baseline_n=baseline,
             anonymize=anonymize,
+            max_per_author=max_per_author,
         )
     else:
         rendered = render_report_markdown(
@@ -906,6 +1384,7 @@ def report(
             top_n=top,
             baseline_n=baseline,
             anonymize=anonymize,
+            max_per_author=max_per_author,
         )
 
     if write_to_stdout or target_path is None:
