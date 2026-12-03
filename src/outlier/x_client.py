@@ -13,6 +13,7 @@ from typing import Any
 
 import httpx
 
+from outlier import __version__
 from outlier.config import PricingConfig
 from outlier.db import utc_now_iso
 from outlier.models import PostRecord, UserRecord
@@ -180,7 +181,7 @@ class XApiClient:
             timeout=timeout_seconds,
             headers={
                 "Authorization": f"Bearer {self.bearer_token}",
-                "User-Agent": "outlier-cli/0.1.0 (official-x-api-v2)",
+                "User-Agent": f"outlier-cli/{__version__} (official-x-api-v2)",
             },
         )
 

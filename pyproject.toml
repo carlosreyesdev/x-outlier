@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "outlier"
-version = "0.1.0"
+version = "1.0.0"
 description = "Local-first, X API v2 compliant outlier detector and viral pattern analyzer for agent skills."
 readme = "README.md"
 requires-python = ">=3.12"
