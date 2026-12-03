@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import shutil
+import sys
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated
 
@@ -12,7 +14,13 @@ from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
 
-from outlier.config import load_settings
+from outlier.config import (
+    REPORT_FORMAT_EXTENSIONS,
+    list_safe_artifacts,
+    load_settings,
+    resolve_artifact_path,
+    validate_safe_dir,
+)
 from outlier.db import OutlierDB, validate_outlier_db
 from outlier.demo import build_demo_data
 from outlier.models import FetchRunSummary, UserRecord
@@ -26,6 +34,18 @@ app = typer.Typer(
     help="Local-first X API v2 outlier detector and viral pattern analyzer.",
     no_args_is_help=True,
 )
+reports_app = typer.Typer(
+    name="reports",
+    help="List, inspect, and locate reports in reports/.",
+    invoke_without_command=True,
+)
+playbooks_app = typer.Typer(
+    name="playbooks",
+    help="List, inspect, locate, and save playbooks in playbooks/.",
+    invoke_without_command=True,
+)
+app.add_typer(reports_app, name="reports")
+app.add_typer(playbooks_app, name="playbooks")
 console = Console()
 err_console = Console(stderr=True)
 
@@ -84,12 +104,36 @@ def _format_bytes(size: int) -> str:
     return f"{size} B"
 
 
+def _format_mtime_utc(path: Path) -> str:
+    ts = datetime.fromtimestamp(path.stat().st_mtime, tz=UTC)
+    return ts.strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _ctx_dir_override(ctx: typer.Context, key: str, override: Path | None) -> Path | None:
+    if override is not None:
+        return override
+    if isinstance(ctx.obj, dict):
+        return ctx.obj.get(key)
+    return None
+
+
 @app.command()
 def init(
     db: Annotated[Path | None, typer.Option("--db", help="SQLite database path.")] = None,
 ) -> None:
-    """Initialize local SQLite database and .env template in the current directory."""
+    """Initialize local data/, reports/, playbooks/, SQLite database, and .env template."""
     settings = load_settings(db_path_override=db)
+    workspace_dirs = (settings.data_dir, settings.reports_dir, settings.playbooks_dir)
+
+    try:
+        for directory in workspace_dirs:
+            validate_safe_dir(directory, create=False)
+        for directory in workspace_dirs:
+            validate_safe_dir(directory, create=True)
+    except ValueError as exc:
+        err_console.print(f"[red]Error:[/red] {exc}")
+        raise typer.Exit(code=1) from exc
+
     with OutlierDB(settings.db_path) as database:
         database.init_schema()
 
@@ -101,7 +145,10 @@ def init(
         shutil.copyfile(example_path, cwd_env)
         created_env = True
 
-    console.print(f"[green]Initialized SQLite database:[/green] {settings.db_path}")
+    console.print(f"[green]Initialized workspace directories:[/green] {settings.workspace_dir}")
+    console.print(f"  data:      {settings.data_dir} (db: {settings.db_path.name})")
+    console.print(f"  reports:   {settings.reports_dir}")
+    console.print(f"  playbooks: {settings.playbooks_dir}")
     if created_env:
         console.print(
             f"[green]Created {cwd_env}[/green] from .env.example (add X_BEARER_TOKEN when ready)."
@@ -117,7 +164,7 @@ def init(
 
     console.print("\nNext steps:")
     console.print("  1. Test everything locally at $0:  [cyan]outlier demo[/cyan]")
-    console.print("  2. Inspect the generated report:   [cyan]outlier report demo-tech-es[/cyan]")
+    console.print("  2. Generate the report:            [cyan]outlier report demo-tech-es[/cyan]")
     console.print(
         "  3. Add X_BEARER_TOKEN to .env and run [cyan]outlier estimate --query '...'[/cyan]"
     )
@@ -773,14 +820,59 @@ def report(
         bool,
         typer.Option("--anonymize/--no-anonymize", help="Anonymize handles in exported report."),
     ] = True,
-    out: Annotated[Path | None, typer.Option("--out", "-o", help="Write report to file.")] = None,
+    out: Annotated[
+        Path | None,
+        typer.Option(
+            "--out",
+            "-o",
+            help="Write report to a custom file/directory, or '-' for stdout.",
+        ),
+    ] = None,
+    stdout: Annotated[
+        bool,
+        typer.Option(
+            "--stdout",
+            help="Print report to stdout instead of writing to reports/<dataset>.<ext>.",
+        ),
+    ] = False,
+    reports_dir: Annotated[
+        Path | None,
+        typer.Option("--reports-dir", help="Override default reports/ directory."),
+    ] = None,
     db: Annotated[Path | None, typer.Option("--db", help="SQLite database path.")] = None,
 ) -> None:
-    """Export a sanitized, prompt-injection-hardened analysis report for agents or humans."""
+    """Export a sanitized, prompt-injection-hardened analysis report into reports/ by default."""
     fmt_norm = fmt.strip().lower()
-    if fmt_norm not in ("markdown", "json"):
+    if fmt_norm not in REPORT_FORMAT_EXTENSIONS:
         err_console.print("[red]Error:[/red] --format must be 'markdown' or 'json'.")
         raise typer.Exit(code=2)
+
+    out_is_dash = out is not None and str(out) == "-"
+    if stdout and out is not None and not out_is_dash:
+        err_console.print("[red]Error:[/red] --stdout and --out cannot be used together.")
+        raise typer.Exit(code=2)
+
+    write_to_stdout = stdout or out_is_dash
+    settings = load_settings(db_path_override=db, reports_dir_override=reports_dir)
+    ext = REPORT_FORMAT_EXTENSIONS[fmt_norm]
+
+    target_path: Path | None = None
+    if not write_to_stdout:
+        try:
+            if out is not None:
+                out_path = out.expanduser()
+                if out_path.is_symlink():
+                    raise ValueError(f"{out_path} is a symlink.")
+                if out_path.exists() and out_path.is_dir():
+                    target_path = resolve_artifact_path(out_path, dataset, ext, create_dir=False)
+                else:
+                    validate_safe_dir(out_path.parent, create=False)
+                    target_path = out_path
+            else:
+                target_path = settings.report_path(dataset, fmt_norm, create_dir=False)
+        except ValueError as exc:
+            err_console.print(f"[red]Error:[/red] {exc}")
+            raise typer.Exit(code=1) from exc
 
     with _open_db(db) as database:
         ds = database.get_dataset(dataset)
@@ -816,12 +908,351 @@ def report(
             anonymize=anonymize,
         )
 
-    if out is not None:
-        out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_text(rendered, encoding="utf-8")
-        console.print(f"[green]Report written to:[/green] {out}")
-    else:
+    if write_to_stdout or target_path is None:
         typer.echo(rendered)
+        return
+
+    try:
+        validate_safe_dir(target_path.parent, create=True)
+        if target_path.is_symlink():
+            raise ValueError(f"{target_path} is a symlink.")
+    except ValueError as exc:
+        err_console.print(f"[red]Error:[/red] {exc}")
+        raise typer.Exit(code=1) from exc
+
+    target_path.write_text(rendered, encoding="utf-8")
+    console.print(f"[green]Report written to:[/green] {target_path}")
+
+
+def _render_reports_list(*, reports_dir: Path | None, as_json: bool) -> None:
+    settings = load_settings(reports_dir_override=reports_dir)
+    try:
+        files = list_safe_artifacts(settings.reports_dir, ("md", "json"))
+    except ValueError as exc:
+        err_console.print(f"[red]Error:[/red] {exc}")
+        raise typer.Exit(code=1) from exc
+
+    rows = [
+        {
+            "name": p.stem,
+            "format": "json" if p.suffix.lower() == ".json" else "markdown",
+            "filename": p.name,
+            "path": str(p),
+            "size_bytes": p.stat().st_size,
+            "updated_at": _format_mtime_utc(p),
+        }
+        for p in files
+    ]
+
+    if as_json:
+        typer.echo(json.dumps(rows, indent=2, ensure_ascii=False))
+        return
+
+    if not rows:
+        console.print(
+            f"No reports found in {settings.reports_dir}. "
+            "Run [cyan]outlier report <dataset>[/cyan]."
+        )
+        return
+
+    table = Table(title=f"Local Reports ({settings.reports_dir})")
+    table.add_column("Dataset", style="cyan", no_wrap=True)
+    table.add_column("Format", style="magenta")
+    table.add_column("File")
+    table.add_column("Size", justify="right")
+    table.add_column("Updated (UTC)")
+
+    for r in rows:
+        table.add_row(
+            str(r["name"]),
+            str(r["format"]),
+            str(r["filename"]),
+            _format_bytes(int(r["size_bytes"])),
+            str(r["updated_at"]),
+        )
+    console.print(table)
+
+
+@reports_app.callback(invoke_without_command=True)
+def reports_callback(
+    ctx: typer.Context,
+    reports_dir: Annotated[
+        Path | None,
+        typer.Option("--reports-dir", help="Override default reports/ directory."),
+    ] = None,
+    as_json: Annotated[bool, typer.Option("--json", help="Output JSON.")] = False,
+) -> None:
+    """List, inspect, and locate reports in reports/ (defaults to list)."""
+    ctx.obj = {"reports_dir": reports_dir}
+    if ctx.invoked_subcommand is None:
+        _render_reports_list(reports_dir=reports_dir, as_json=as_json)
+
+
+@reports_app.command("list")
+def reports_list(
+    ctx: typer.Context,
+    reports_dir: Annotated[
+        Path | None,
+        typer.Option("--reports-dir", help="Override default reports/ directory."),
+    ] = None,
+    as_json: Annotated[bool, typer.Option("--json", help="Output JSON.")] = False,
+) -> None:
+    """List locally generated reports in reports/."""
+    effective_dir = _ctx_dir_override(ctx, "reports_dir", reports_dir)
+    _render_reports_list(reports_dir=effective_dir, as_json=as_json)
+
+
+@reports_app.command("path")
+def reports_path(
+    ctx: typer.Context,
+    dataset: Annotated[str, typer.Argument(help="Dataset/report name.")],
+    fmt: Annotated[
+        str,
+        typer.Option("--format", "-f", help="Report format: markdown or json."),
+    ] = "markdown",
+    reports_dir: Annotated[
+        Path | None,
+        typer.Option("--reports-dir", help="Override default reports/ directory."),
+    ] = None,
+) -> None:
+    """Print the safe default path for a report in reports/."""
+    fmt_norm = fmt.strip().lower()
+    if fmt_norm not in REPORT_FORMAT_EXTENSIONS:
+        err_console.print("[red]Error:[/red] --format must be 'markdown' or 'json'.")
+        raise typer.Exit(code=2)
+
+    effective_dir = _ctx_dir_override(ctx, "reports_dir", reports_dir)
+    settings = load_settings(reports_dir_override=effective_dir)
+    try:
+        target = settings.report_path(dataset, fmt_norm, create_dir=False)
+    except ValueError as exc:
+        err_console.print(f"[red]Error:[/red] {exc}")
+        raise typer.Exit(code=1) from exc
+
+    typer.echo(str(target))
+
+
+@reports_app.command("show")
+def reports_show(
+    ctx: typer.Context,
+    dataset: Annotated[str, typer.Argument(help="Dataset/report name.")],
+    fmt: Annotated[
+        str | None,
+        typer.Option("--format", "-f", help="Report format: markdown or json."),
+    ] = None,
+    reports_dir: Annotated[
+        Path | None,
+        typer.Option("--reports-dir", help="Override default reports/ directory."),
+    ] = None,
+) -> None:
+    """Print a generated report from reports/."""
+    effective_dir = _ctx_dir_override(ctx, "reports_dir", reports_dir)
+    settings = load_settings(reports_dir_override=effective_dir)
+
+    if fmt is not None:
+        fmt_norm = fmt.strip().lower()
+        if fmt_norm not in REPORT_FORMAT_EXTENSIONS:
+            err_console.print("[red]Error:[/red] --format must be 'markdown' or 'json'.")
+            raise typer.Exit(code=2)
+        formats_to_try = [fmt_norm]
+    else:
+        formats_to_try = ["markdown", "json"]
+
+    target: Path | None = None
+    first_candidate: Path | None = None
+    try:
+        for candidate_fmt in formats_to_try:
+            candidate = settings.report_path(dataset, candidate_fmt, create_dir=False)
+            if first_candidate is None:
+                first_candidate = candidate
+            if candidate.exists():
+                target = candidate
+                break
+    except ValueError as exc:
+        err_console.print(f"[red]Error:[/red] {exc}")
+        raise typer.Exit(code=1) from exc
+
+    if target is None:
+        err_console.print(
+            f"[red]Error:[/red] Report not found: {first_candidate}. "
+            f"Run [cyan]outlier report {dataset}[/cyan] first."
+        )
+        raise typer.Exit(code=1)
+
+    typer.echo(target.read_text(encoding="utf-8"), nl=False)
+
+
+def _render_playbooks_list(*, playbooks_dir: Path | None, as_json: bool) -> None:
+    settings = load_settings(playbooks_dir_override=playbooks_dir)
+    try:
+        files = list_safe_artifacts(settings.playbooks_dir, ("md",))
+    except ValueError as exc:
+        err_console.print(f"[red]Error:[/red] {exc}")
+        raise typer.Exit(code=1) from exc
+
+    rows = [
+        {
+            "name": p.stem,
+            "filename": p.name,
+            "path": str(p),
+            "size_bytes": p.stat().st_size,
+            "updated_at": _format_mtime_utc(p),
+        }
+        for p in files
+    ]
+
+    if as_json:
+        typer.echo(json.dumps(rows, indent=2, ensure_ascii=False))
+        return
+
+    if not rows:
+        console.print(
+            f"No playbooks found in {settings.playbooks_dir}. "
+            "Save one with [cyan]outlier playbooks save <dataset> --file <path>[/cyan]."
+        )
+        return
+
+    table = Table(title=f"Local Playbooks ({settings.playbooks_dir})")
+    table.add_column("Dataset", style="cyan", no_wrap=True)
+    table.add_column("File")
+    table.add_column("Size", justify="right")
+    table.add_column("Updated (UTC)")
+
+    for r in rows:
+        table.add_row(
+            str(r["name"]),
+            str(r["filename"]),
+            _format_bytes(int(r["size_bytes"])),
+            str(r["updated_at"]),
+        )
+    console.print(table)
+
+
+@playbooks_app.callback(invoke_without_command=True)
+def playbooks_callback(
+    ctx: typer.Context,
+    playbooks_dir: Annotated[
+        Path | None,
+        typer.Option("--playbooks-dir", help="Override default playbooks/ directory."),
+    ] = None,
+    as_json: Annotated[bool, typer.Option("--json", help="Output JSON.")] = False,
+) -> None:
+    """List, inspect, locate, and save playbooks in playbooks/ (defaults to list)."""
+    ctx.obj = {"playbooks_dir": playbooks_dir}
+    if ctx.invoked_subcommand is None:
+        _render_playbooks_list(playbooks_dir=playbooks_dir, as_json=as_json)
+
+
+@playbooks_app.command("list")
+def playbooks_list(
+    ctx: typer.Context,
+    playbooks_dir: Annotated[
+        Path | None,
+        typer.Option("--playbooks-dir", help="Override default playbooks/ directory."),
+    ] = None,
+    as_json: Annotated[bool, typer.Option("--json", help="Output JSON.")] = False,
+) -> None:
+    """List locally saved playbooks in playbooks/."""
+    effective_dir = _ctx_dir_override(ctx, "playbooks_dir", playbooks_dir)
+    _render_playbooks_list(playbooks_dir=effective_dir, as_json=as_json)
+
+
+@playbooks_app.command("path")
+def playbooks_path(
+    ctx: typer.Context,
+    dataset: Annotated[str, typer.Argument(help="Dataset/playbook name.")],
+    playbooks_dir: Annotated[
+        Path | None,
+        typer.Option("--playbooks-dir", help="Override default playbooks/ directory."),
+    ] = None,
+) -> None:
+    """Print the safe default path for a playbook in playbooks/."""
+    effective_dir = _ctx_dir_override(ctx, "playbooks_dir", playbooks_dir)
+    settings = load_settings(playbooks_dir_override=effective_dir)
+    try:
+        target = settings.playbook_path(dataset, create_dir=False)
+    except ValueError as exc:
+        err_console.print(f"[red]Error:[/red] {exc}")
+        raise typer.Exit(code=1) from exc
+
+    typer.echo(str(target))
+
+
+@playbooks_app.command("show")
+def playbooks_show(
+    ctx: typer.Context,
+    dataset: Annotated[str, typer.Argument(help="Dataset/playbook name.")],
+    playbooks_dir: Annotated[
+        Path | None,
+        typer.Option("--playbooks-dir", help="Override default playbooks/ directory."),
+    ] = None,
+) -> None:
+    """Print a saved playbook from playbooks/."""
+    effective_dir = _ctx_dir_override(ctx, "playbooks_dir", playbooks_dir)
+    settings = load_settings(playbooks_dir_override=effective_dir)
+    try:
+        target = settings.playbook_path(dataset, create_dir=False)
+    except ValueError as exc:
+        err_console.print(f"[red]Error:[/red] {exc}")
+        raise typer.Exit(code=1) from exc
+
+    if not target.exists():
+        err_console.print(f"[red]Error:[/red] Playbook not found: {target}.")
+        raise typer.Exit(code=1)
+
+    typer.echo(target.read_text(encoding="utf-8"), nl=False)
+
+
+@playbooks_app.command("save")
+def playbooks_save(
+    ctx: typer.Context,
+    dataset: Annotated[str, typer.Argument(help="Dataset/playbook name.")],
+    file: Annotated[
+        Path | None,
+        typer.Option("--file", "-f", help="Read playbook markdown from file (defaults to stdin)."),
+    ] = None,
+    playbooks_dir: Annotated[
+        Path | None,
+        typer.Option("--playbooks-dir", help="Override default playbooks/ directory."),
+    ] = None,
+) -> None:
+    """Save a distilled playbook into playbooks/<dataset>.md from --file or stdin."""
+    effective_dir = _ctx_dir_override(ctx, "playbooks_dir", playbooks_dir)
+    settings = load_settings(playbooks_dir_override=effective_dir)
+    try:
+        settings.playbook_path(dataset, create_dir=False)
+    except ValueError as exc:
+        err_console.print(f"[red]Error:[/red] {exc}")
+        raise typer.Exit(code=1) from exc
+
+    if file is not None:
+        src = file.expanduser()
+        if not src.exists() or not src.is_file():
+            err_console.print(f"[red]Error:[/red] Source file not found: {src}")
+            raise typer.Exit(code=1)
+        content = src.read_text(encoding="utf-8")
+    else:
+        if sys.stdin.isatty():
+            err_console.print(
+                "[red]Error:[/red] Provide playbook content via stdin or pass "
+                "[cyan]--file <path>[/cyan]."
+            )
+            raise typer.Exit(code=2)
+        content = sys.stdin.read()
+
+    if not content.strip():
+        err_console.print("[red]Error:[/red] Playbook content cannot be empty.")
+        raise typer.Exit(code=2)
+
+    try:
+        target = settings.playbook_path(dataset, create_dir=True)
+    except ValueError as exc:
+        err_console.print(f"[red]Error:[/red] {exc}")
+        raise typer.Exit(code=1) from exc
+
+    normalized = content.rstrip() + "\n"
+    target.write_text(normalized, encoding="utf-8")
+    console.print(f"[green]Playbook saved to:[/green] {target}")
 
 
 @app.command()
@@ -929,17 +1360,17 @@ def wipe(
     candidates = [settings.data_dir, settings.reports_dir, settings.playbooks_dir]
     target_dirs: list[Path] = []
     for directory in candidates:
-        if directory.is_symlink():
+        try:
+            resolved = validate_safe_dir(directory, create=False)
+        except ValueError as exc:
+            err_console.print(f"[red]Refusing to wipe {workspace}:[/red] {exc}")
+            raise typer.Exit(code=1) from exc
+        if not resolved.is_relative_to(workspace):
             err_console.print(
-                f"[red]Refusing to wipe {workspace}:[/red] {directory} is a symlink."
+                f"[red]Refusing to wipe {workspace}:[/red] {directory} escapes workspace."
             )
             raise typer.Exit(code=1)
         if directory.exists():
-            if not directory.is_dir():
-                err_console.print(
-                    f"[red]Refusing to wipe {workspace}:[/red] {directory} is not a directory."
-                )
-                raise typer.Exit(code=1)
             target_dirs.append(directory)
 
     table = Table(title=f"Outlier Wipe Preview ({workspace})")

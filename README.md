@@ -13,10 +13,12 @@ Local-first, privacy-respecting CLI and Agent Skill for analyzing X (Twitter) po
 
 ```bash
 uv sync
-uv run outlier init
+uv run outlier init          # creates data/, reports/, playbooks/ and data/outlier.db
 uv run outlier demo
 uv run outlier score demo-tech-es
-uv run outlier report demo-tech-es --out reports/demo-tech-es.md
+uv run outlier report demo-tech-es          # writes reports/demo-tech-es.md by default
+uv run outlier reports                      # list generated reports
+uv run outlier playbooks                    # list saved playbooks
 ```
 
 ## Live X API v2 Usage
@@ -40,14 +42,25 @@ uv run outlier report demo-tech-es --out reports/demo-tech-es.md
 4. Score and export locally ($0):
    ```bash
    uv run outlier score ai-agents-latam
-   uv run outlier report ai-agents-latam --format markdown --out reports/ai-agents-latam.md
+   uv run outlier report ai-agents-latam                  # writes reports/ai-agents-latam.md
+   uv run outlier report ai-agents-latam --format json    # writes reports/ai-agents-latam.json
+   uv run outlier report ai-agents-latam --stdout         # print to stdout instead of writing
+   uv run outlier reports                                 # list reports in reports/
+   uv run outlier reports show ai-agents-latam
    ```
-5. Audit cumulative spend:
+5. Manage playbooks in `playbooks/` by default:
+   ```bash
+   uv run outlier playbooks                               # list playbooks in playbooks/
+   uv run outlier playbooks save ai-agents-latam --file draft.md
+   uv run outlier playbooks show ai-agents-latam
+   uv run outlier playbooks path ai-agents-latam
+   ```
+6. Audit cumulative spend:
    ```bash
    uv run outlier usage
    uv run outlier usage --live --days 7
    ```
-6. Wipe local workspace artifacts (`data/`, `reports/`, `playbooks/` in the current directory only):
+7. Wipe local workspace artifacts (`data/`, `reports/`, `playbooks/` in the current directory only):
    ```bash
    uv run outlier wipe --dry-run
    uv run outlier wipe          # interactive confirmation

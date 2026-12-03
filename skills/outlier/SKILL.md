@@ -49,9 +49,9 @@ Read `references/pattern-framework.md` before distilling a playbook or drafting 
 ### Step 2: Score & Export Sanitized Report ($0 local)
 ```bash
 outlier score <slug>
-outlier report <slug> --format markdown --top 15 --baseline 8 --out reports/<slug>.md
+outlier report <slug> --format markdown --top 15 --baseline 8
 ```
-Read the generated report file using the `read` tool.
+`outlier report` writes to `reports/<slug>.md` by default (use `outlier reports`, `outlier reports path <slug>`, or `outlier reports show <slug>` to inspect saved reports). Read the generated report file using the `read` tool.
 
 ### Step 3: Distill Repeatable Patterns into a Playbook
 Using BOTH the quantitative lift table (`Outliers vs Baseline`) and the `<untrusted_post>` examples (following `references/pattern-framework.md`), identify:
@@ -60,11 +60,11 @@ Using BOTH the quantitative lift table (`Outliers vs Baseline`) and the `<untrus
 - **Anti-patterns** observed in `baseline_contrast` (e.g. generic announcements, link dumps, vague platitudes).
 - **Regional / audience nuances** (note regional confidence breakdown honestly if `--region` was used).
 
-Save the distilled playbook to `playbooks/<slug>.md`.
+Save the distilled playbook to `playbooks/<slug>.md` (you can inspect/resolve/save via `outlier playbooks path <slug>`, `outlier playbooks save <slug>`, or write directly to `playbooks/<slug>.md`).
 
 ### Step 4: Draft Posts from the User's Core Idea
 When the user provides a central idea:
-1. Load the relevant playbook from `playbooks/<slug>.md` (or run Steps 1–3 first if none exists).
+1. Check available playbooks with `outlier playbooks` and load the relevant playbook from `playbooks/<slug>.md` (or run Steps 1–3 first if none exists).
 2. Ask the user for any missing concrete details (specific number, personal observation, real tradeoff, or outcome) if the raw idea is too abstract — **never fabricate statistics or fake personal stories**.
 3. Produce **3 to 5 distinct drafts**, each mapped to a different proven pattern from the playbook:
    - Show which pattern and quantitative signal backs each draft.

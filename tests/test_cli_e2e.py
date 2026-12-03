@@ -63,10 +63,10 @@ def test_full_demo_score_report_estimate_and_dry_run(tmp_path: Path) -> None:
     assert "@sofia_builders" not in md_text
     assert "@alguien_publico" not in md_text
 
-    # 5. Export JSON report
+    # 5. Export JSON report to stdout explicitly
     res_rep_json = runner.invoke(
         app,
-        ["report", "demo-tech-es", "--format", "json", "--db", str(db_file)],
+        ["report", "demo-tech-es", "--format", "json", "--stdout", "--db", str(db_file)],
     )
     assert res_rep_json.exit_code == 0, res_rep_json.output
     parsed = json.loads(res_rep_json.output)
@@ -159,7 +159,9 @@ def test_wipe_refuses_non_outlier_workspace_and_never_touches_home(
     monkeypatch.setenv("OUTLIER_HOME", str(fake_home))
     res_init = runner.invoke(app, ["init"])
     assert res_init.exit_code == 0, res_init.output
-    (fake_home / "reports").mkdir()
+    assert (fake_home / "data").is_dir()
+    assert (fake_home / "reports").is_dir()
+    assert (fake_home / "playbooks").is_dir()
     (fake_home / "reports" / "keep.md").write_text("repo report", encoding="utf-8")
 
     # Foreign project with its own unrelated reports/ directory and no Outlier DB
@@ -259,13 +261,16 @@ def test_wipe_dry_run_prompts_and_removes_all_three_dirs_only(
     assert (work / "regions.toml").exists()
     assert (work / "notes.txt").exists()
 
-    # 5. Re-seed and test --yes flag directly
+    # 5. Re-seed and test --yes flag directly (init creates data/, reports/, playbooks/)
     assert runner.invoke(app, ["init"]).exit_code == 0
-    (work / "playbooks").mkdir()
+    assert (work / "data").is_dir()
+    assert (work / "reports").is_dir()
+    assert (work / "playbooks").is_dir()
     (work / "playbooks" / "p.md").write_text("pb", encoding="utf-8")
     res_flag = runner.invoke(app, ["wipe", "--yes"])
     assert res_flag.exit_code == 0, res_flag.output
     assert not (work / "data").exists()
+    assert not (work / "reports").exists()
     assert not (work / "playbooks").exists()
     assert (work / ".env").exists()
 
@@ -281,6 +286,7 @@ def test_wipe_refuses_symlinked_target_directory(tmp_path: Path, monkeypatch: ob
     monkeypatch.chdir(work)
     monkeypatch.setenv("OUTLIER_HOME", str(work))
     assert runner.invoke(app, ["init"]).exit_code == 0
+    (work / "reports").rmdir()
     (work / "reports").symlink_to(outside, target_is_directory=True)
 
     res = runner.invoke(app, ["wipe", "--yes"])
@@ -288,3 +294,218 @@ def test_wipe_refuses_symlinked_target_directory(tmp_path: Path, monkeypatch: ob
     assert "symlink" in res.output
     assert (outside / "vital.txt").exists()
     assert (work / "data" / "outlier.db").exists()
+
+
+def test_init_creates_fundamental_dirs_and_rejects_symlinks(
+    tmp_path: Path, monkeypatch: object
+) -> None:
+    """init creates data/, reports/, playbooks/ and refuses symlinked or non-dir collisions."""
+    work = tmp_path / "init_ws"
+    work.mkdir()
+    monkeypatch.chdir(work)
+    monkeypatch.setenv("OUTLIER_HOME", str(work))
+
+    res = runner.invoke(app, ["init"])
+    assert res.exit_code == 0, res.output
+    assert (work / "data" / "outlier.db").exists()
+    assert (work / "reports").is_dir()
+    assert (work / "playbooks").is_dir()
+
+    # Symlink collision fails cleanly before touching anything
+    outside = tmp_path / "outside_pb"
+    outside.mkdir()
+    bad_ws = tmp_path / "bad_ws"
+    bad_ws.mkdir()
+    (bad_ws / "playbooks").symlink_to(outside, target_is_directory=True)
+    monkeypatch.chdir(bad_ws)
+
+    res_bad = runner.invoke(app, ["init"])
+    assert res_bad.exit_code == 1
+    assert "symlink" in res_bad.output
+    assert not (bad_ws / "data").exists()
+    assert not (bad_ws / "reports").exists()
+
+    # Regular file collision also fails cleanly
+    file_ws = tmp_path / "file_ws"
+    file_ws.mkdir()
+    (file_ws / "reports").write_text("not a dir", encoding="utf-8")
+    monkeypatch.chdir(file_ws)
+
+    res_file = runner.invoke(app, ["init"])
+    assert res_file.exit_code == 1
+    assert "not a directory" in res_file.output
+    assert not (file_ws / "data").exists()
+
+
+def test_report_defaults_to_reports_dir_and_supports_reports_commands(
+    tmp_path: Path, monkeypatch: object
+) -> None:
+    """report writes to reports/<dataset>.<ext> by default; reports subcommands inspect it."""
+    work = tmp_path / "rep_ws"
+    work.mkdir()
+    monkeypatch.chdir(work)
+    monkeypatch.setenv("OUTLIER_HOME", str(work))
+
+    assert runner.invoke(app, ["demo", "--lang", "es"]).exit_code == 0
+
+    # 1. Default report writes to reports/demo-tech-es.md
+    res_md = runner.invoke(app, ["report", "demo-tech-es"])
+    assert res_md.exit_code == 0, res_md.output
+    default_md = work / "reports" / "demo-tech-es.md"
+    assert default_md.exists()
+    assert "# Outlier Analysis Report: `demo-tech-es`" in default_md.read_text(encoding="utf-8")
+
+    # 2. Default JSON report writes to reports/demo-tech-es.json
+    res_json = runner.invoke(app, ["report", "demo-tech-es", "--format", "json"])
+    assert res_json.exit_code == 0, res_json.output
+    default_json = work / "reports" / "demo-tech-es.json"
+    assert default_json.exists()
+    assert json.loads(default_json.read_text(encoding="utf-8"))["dataset"]["name"] == "demo-tech-es"
+
+    # 3. --out - prints to stdout without writing a '-' file
+    res_dash = runner.invoke(app, ["report", "demo-tech-es", "--format", "json", "--out", "-"])
+    assert res_dash.exit_code == 0, res_dash.output
+    assert json.loads(res_dash.output)["dataset"]["name"] == "demo-tech-es"
+    assert not (work / "-").exists()
+
+    # 4. --stdout combined with --out <file> is rejected
+    res_conflict = runner.invoke(
+        app, ["report", "demo-tech-es", "--stdout", "--out", str(work / "x.md")]
+    )
+    assert res_conflict.exit_code == 2
+
+    # 5. --out <existing_dir> writes <dir>/<dataset>.<ext>
+    custom_dir = work / "custom_reports"
+    custom_dir.mkdir()
+    res_dir = runner.invoke(app, ["report", "demo-tech-es", "--out", str(custom_dir)])
+    assert res_dir.exit_code == 0, res_dir.output
+    assert (custom_dir / "demo-tech-es.md").exists()
+
+    # 6. `outlier reports` lists reports in reports/ by default (table and --json)
+    res_list_tbl = runner.invoke(app, ["reports"])
+    assert res_list_tbl.exit_code == 0, res_list_tbl.output
+    assert "demo-tech-es" in res_list_tbl.output
+
+    res_list_json = runner.invoke(app, ["reports", "--json"])
+    assert res_list_json.exit_code == 0, res_list_json.output
+    listed = json.loads(res_list_json.output)
+    assert {item["filename"] for item in listed} == {"demo-tech-es.md", "demo-tech-es.json"}
+
+    # 7. `outlier reports path` and `outlier reports show`
+    res_path = runner.invoke(app, ["reports", "path", "demo-tech-es"])
+    assert res_path.exit_code == 0, res_path.output
+    assert Path(res_path.output.strip()) == default_md.resolve()
+
+    res_path_json = runner.invoke(app, ["reports", "path", "demo-tech-es", "--format", "json"])
+    assert res_path_json.exit_code == 0, res_path_json.output
+    assert Path(res_path_json.output.strip()) == default_json.resolve()
+
+    res_show_md = runner.invoke(app, ["reports", "show", "demo-tech-es"])
+    assert res_show_md.exit_code == 0, res_show_md.output
+    assert "# Outlier Analysis Report: `demo-tech-es`" in res_show_md.output
+
+    res_show_json = runner.invoke(app, ["reports", "show", "demo-tech-es", "--format", "json"])
+    assert res_show_json.exit_code == 0, res_show_json.output
+    assert json.loads(res_show_json.output)["dataset"]["name"] == "demo-tech-es"
+
+    # 8. Override via --reports-dir
+    res_custom_list = runner.invoke(
+        app, ["reports", "list", "--reports-dir", str(custom_dir), "--json"]
+    )
+    assert res_custom_list.exit_code == 0, res_custom_list.output
+    assert len(json.loads(res_custom_list.output)) == 1
+
+
+def test_playbooks_commands_and_safe_lookup(tmp_path: Path, monkeypatch: object) -> None:
+    """playbooks list/save/show/path default to playbooks/ and block traversal & symlinks."""
+    work = tmp_path / "pb_ws"
+    work.mkdir()
+    monkeypatch.chdir(work)
+    monkeypatch.setenv("OUTLIER_HOME", str(work))
+
+    # Empty workspace returns empty JSON list without creating playbooks/
+    res_empty = runner.invoke(app, ["playbooks", "--json"])
+    assert res_empty.exit_code == 0, res_empty.output
+    assert json.loads(res_empty.output) == []
+    assert not (work / "playbooks").exists()
+
+    # Save via stdin writes playbooks/demo-tech-es.md
+    res_stdin = runner.invoke(
+        app,
+        ["playbooks", "save", "demo-tech-es"],
+        input="# Playbook: demo-tech-es\n\n- Pattern 1\n",
+    )
+    assert res_stdin.exit_code == 0, res_stdin.output
+    pb_file = work / "playbooks" / "demo-tech-es.md"
+    assert pb_file.exists()
+    assert "# Playbook: demo-tech-es" in pb_file.read_text(encoding="utf-8")
+
+    # Save via --file writes playbooks/ai-latam.md
+    draft_src = work / "draft_source.md"
+    draft_src.write_text("# Playbook: ai-latam\n\nHook -> Proof -> Takeaway\n", encoding="utf-8")
+    res_file = runner.invoke(
+        app, ["playbooks", "save", "ai-latam", "--file", str(draft_src)]
+    )
+    assert res_file.exit_code == 0, res_file.output
+    assert (work / "playbooks" / "ai-latam.md").exists()
+
+    # Reject empty content
+    res_blank = runner.invoke(app, ["playbooks", "save", "empty-pb"], input="   \n")
+    assert res_blank.exit_code == 2
+    assert not (work / "playbooks" / "empty-pb.md").exists()
+
+    # List, path, and show
+    res_list = runner.invoke(app, ["playbooks", "--json"])
+    assert res_list.exit_code == 0, res_list.output
+    items = json.loads(res_list.output)
+    assert [i["name"] for i in items] == ["ai-latam", "demo-tech-es"]
+
+    res_path = runner.invoke(app, ["playbooks", "path", "demo-tech-es"])
+    assert res_path.exit_code == 0, res_path.output
+    assert Path(res_path.output.strip()) == pb_file.resolve()
+
+    res_show = runner.invoke(app, ["playbooks", "show", "ai-latam"])
+    assert res_show.exit_code == 0, res_show.output
+    assert "Hook -> Proof -> Takeaway" in res_show.output
+
+    # Block path traversal in both playbooks and reports
+    for cmd in (
+        ["playbooks", "path", "../escape"],
+        ["playbooks", "save", "../escape"],
+        ["playbooks", "show", "../../etc/passwd"],
+        ["reports", "path", "../escape"],
+        ["reports", "show", "sub/dir"],
+    ):
+        res_trav = runner.invoke(app, cmd, input="# nope\n")
+        assert res_trav.exit_code == 1, f"Expected failure for {cmd}, got: {res_trav.output}"
+        assert "Invalid artifact name" in res_trav.output
+
+    # Block symlinked files and directories in safe lookup
+    outside = tmp_path / "outside_secret.md"
+    outside.write_text("SECRET", encoding="utf-8")
+    (work / "playbooks" / "linked.md").symlink_to(outside)
+
+    # list skips internal symlinked files
+    res_list_after = runner.invoke(app, ["playbooks", "--json"])
+    assert res_list_after.exit_code == 0, res_list_after.output
+    assert "linked" not in {i["name"] for i in json.loads(res_list_after.output)}
+
+    # show and save refuse symlinked target file
+    res_show_link = runner.invoke(app, ["playbooks", "show", "linked"])
+    assert res_show_link.exit_code == 1
+    assert "symlink" in res_show_link.output
+
+    res_save_link = runner.invoke(
+        app, ["playbooks", "save", "linked"], input="# overwrite attempt\n"
+    )
+    assert res_save_link.exit_code == 1
+    assert "symlink" in res_save_link.output
+    assert outside.read_text(encoding="utf-8") == "SECRET"
+
+    # Symlinked reports/ directory is rejected by report and reports list
+    outside_dir = tmp_path / "outside_reports"
+    outside_dir.mkdir()
+    (work / "reports").symlink_to(outside_dir, target_is_directory=True)
+    res_rep_link = runner.invoke(app, ["reports"])
+    assert res_rep_link.exit_code == 1
+    assert "symlink" in res_rep_link.output

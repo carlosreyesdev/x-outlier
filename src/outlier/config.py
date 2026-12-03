@@ -3,10 +3,112 @@
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
 from dotenv import dotenv_values
+
+SAFE_ARTIFACT_SLUG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+REPORT_FORMAT_EXTENSIONS: dict[str, str] = {
+    "markdown": "md",
+    "json": "json",
+}
+
+
+def validate_artifact_slug(name: str) -> str:
+    """Validate that a dataset/artifact slug is a safe single filename component."""
+    cleaned = name.strip()
+    if (
+        not cleaned
+        or "/" in cleaned
+        or "\\" in cleaned
+        or ".." in cleaned
+        or "\x00" in cleaned
+        or not SAFE_ARTIFACT_SLUG_RE.match(cleaned)
+    ):
+        raise ValueError(
+            f"Invalid artifact name '{name}'. Use alphanumeric characters, '.', '-', or '_' "
+            "without path separators or '..'."
+        )
+    return cleaned
+
+
+def validate_safe_dir(path: Path, *, create: bool = False) -> Path:
+    """Ensure a target directory is not a symlink or non-directory file.
+
+    When `create=True`, creates the directory if missing after validating it.
+    """
+    cwd = Path.cwd().resolve()
+    try:
+        rel_to_cwd = path.relative_to(cwd)
+    except ValueError:
+        rel_to_cwd = None
+
+    if rel_to_cwd is not None:
+        current = cwd
+        for part in rel_to_cwd.parts:
+            current = current / part
+            if current.is_symlink():
+                raise ValueError(f"{current} is a symlink.")
+    elif path.is_symlink():
+        raise ValueError(f"{path} is a symlink.")
+
+    if path.exists():
+        if not path.is_dir():
+            raise ValueError(f"{path} is not a directory.")
+    elif create:
+        if path.parent.is_symlink():
+            raise ValueError(f"{path.parent} is a symlink.")
+        path.mkdir(parents=True, exist_ok=True)
+    return path.resolve()
+
+
+def resolve_artifact_path(
+    base_dir: Path,
+    slug: str,
+    ext: str,
+    *,
+    create_dir: bool = False,
+) -> Path:
+    """Safely resolve `<base_dir>/<slug>.<ext>` while blocking traversal and symlinks."""
+    safe_base = validate_safe_dir(base_dir, create=create_dir)
+    norm_ext = ext.lstrip(".").lower()
+    if not norm_ext:
+        raise ValueError("Artifact extension cannot be empty.")
+
+    raw_slug = slug.strip()
+    suffix = f".{norm_ext}"
+    if raw_slug.lower().endswith(suffix):
+        raw_slug = raw_slug[: -len(suffix)]
+
+    safe_slug = validate_artifact_slug(raw_slug)
+    candidate = safe_base / f"{safe_slug}{suffix}"
+    if candidate.is_symlink():
+        raise ValueError(f"{candidate} is a symlink.")
+    if candidate.exists() and candidate.is_dir():
+        raise ValueError(f"{candidate} is a directory.")
+    if not candidate.resolve().is_relative_to(safe_base):
+        raise ValueError(f"Resolved path {candidate} escapes {safe_base}.")
+    return candidate
+
+
+def list_safe_artifacts(base_dir: Path, extensions: tuple[str, ...]) -> list[Path]:
+    """List non-symlink artifact files inside `base_dir` without creating missing directories."""
+    safe_base = validate_safe_dir(base_dir, create=False)
+    if not safe_base.exists():
+        return []
+    norm_exts = {f".{e.lstrip('.').lower()}" for e in extensions}
+    artifacts: list[Path] = []
+    for entry in safe_base.iterdir():
+        if entry.is_symlink() or not entry.is_file():
+            continue
+        if entry.suffix.lower() not in norm_exts:
+            continue
+        if not entry.resolve().is_relative_to(safe_base):
+            continue
+        artifacts.append(entry)
+    return sorted(artifacts, key=lambda p: p.name.lower())
 
 
 @dataclass(frozen=True)
@@ -42,6 +144,31 @@ class Settings:
     default_max_cost_usd: float
     default_max_posts: int
     pricing: PricingConfig
+
+    def report_path(
+        self,
+        dataset: str,
+        fmt: str = "markdown",
+        *,
+        reports_dir: Path | None = None,
+        create_dir: bool = False,
+    ) -> Path:
+        fmt_norm = fmt.strip().lower()
+        ext = REPORT_FORMAT_EXTENSIONS.get(fmt_norm)
+        if ext is None:
+            raise ValueError("Format must be 'markdown' or 'json'.")
+        target_dir = reports_dir if reports_dir is not None else self.reports_dir
+        return resolve_artifact_path(target_dir, dataset, ext, create_dir=create_dir)
+
+    def playbook_path(
+        self,
+        dataset: str,
+        *,
+        playbooks_dir: Path | None = None,
+        create_dir: bool = False,
+    ) -> Path:
+        target_dir = playbooks_dir if playbooks_dir is not None else self.playbooks_dir
+        return resolve_artifact_path(target_dir, dataset, "md", create_dir=create_dir)
 
 
 def resolve_home_dir() -> Path:
@@ -110,9 +237,18 @@ def _cfg_int(env: dict[str, str], name: str, default: int) -> int:
     return int(raw)
 
 
+def _resolve_dir_override(workspace_dir: Path, override: Path | None, default_name: str) -> Path:
+    if override is None:
+        return workspace_dir / default_name
+    expanded = override.expanduser()
+    return expanded if expanded.is_absolute() else workspace_dir / expanded
+
+
 def load_settings(
     *,
     db_path_override: Path | None = None,
+    reports_dir_override: Path | None = None,
+    playbooks_dir_override: Path | None = None,
     env_file: Path | None = None,
 ) -> Settings:
     """Load settings: read-only config from cwd/home_dir, mutable state strictly in cwd."""
@@ -121,8 +257,8 @@ def load_settings(
     env = _load_env_map(workspace_dir=workspace_dir, home_dir=home_dir, env_file=env_file)
 
     data_dir = workspace_dir / "data"
-    reports_dir = workspace_dir / "reports"
-    playbooks_dir = workspace_dir / "playbooks"
+    reports_dir = _resolve_dir_override(workspace_dir, reports_dir_override, "reports")
+    playbooks_dir = _resolve_dir_override(workspace_dir, playbooks_dir_override, "playbooks")
 
     db_raw = env.get("OUTLIER_DB_PATH", "data/outlier.db")
     if db_path_override is not None:
