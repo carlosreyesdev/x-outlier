@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <!-- Pure flat black canvas -->
+  <rect width="512" height="512" fill="#000000" />
+
+  <!--
+    OUTLIER — Flat Minimal Swiss Line Mark
+    Eight disciplined parallel strokes form the baseline pattern.
+    One crisp line-drawn "O" breaks both geometry and grid alignment at the upper-right.
+  -->
+  <g transform="translate(-6, 6)" stroke="#FFFFFF" stroke-width="24" stroke-linecap="butt" fill="none">
+    <!-- Row 1 (cols 1 & 2) — col 3 is the Outlier -->
+    <line x1="104" y1="184" x2="176" y2="112" />
+    <line x1="216" y1="184" x2="288" y2="112" />
+
+    <!-- Row 2 (cols 1, 2, 3) -->
+    <line x1="104" y1="296" x2="176" y2="224" />
+    <line x1="216" y1="296" x2="288" y2="224" />
+    <line x1="328" y1="296" x2="400" y2="224" />
+
+    <!-- Row 3 (cols 1, 2, 3) -->
+    <line x1="104" y1="408" x2="176" y2="336" />
+    <line x1="216" y1="408" x2="288" y2="336" />
+    <line x1="328" y1="408" x2="400" y2="336" />
+
+    <!-- The Outlier: crisp uniform-weight "O" breaking out of the grid (nudged +14px, -14px) -->
+    <circle cx="378" cy="134" r="38" />
+  </g>
+</svg>

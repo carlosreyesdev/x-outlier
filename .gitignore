@@ -1,0 +1,23 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+dist/
+build/
+
+# Secrets & local runtime data (never commit tokens or personal tweet caches)
+.env
+*.db
+*.db-wal
+*.db-shm
+data/
+reports/
+
+# OS / editors
+.DS_Store
+.vscode/
+.idea/
