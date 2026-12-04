@@ -164,7 +164,7 @@ def test_wipe_refuses_non_outlier_workspace_and_never_touches_home(
     assert (fake_home / "playbooks").is_dir()
     (fake_home / "reports" / "keep.md").write_text("repo report", encoding="utf-8")
 
-    # Foreign project with its own unrelated reports/ directory and no Outlier DB
+    # Foreign project with its own unrelated reports/ directory and no x-outlier DB
     foreign_dir = tmp_path / "foreign_project"
     (foreign_dir / "reports").mkdir(parents=True)
     (foreign_dir / "reports" / "quarterly.md").write_text("important", encoding="utf-8")
@@ -214,7 +214,7 @@ def test_wipe_dry_run_prompts_and_removes_all_three_dirs_only(
     monkeypatch.chdir(work)
     monkeypatch.setenv("X_OUTLIER_HOME", str(work))
 
-    # Create valid Outlier workspace artifacts + files that MUST be preserved
+    # Create valid x-outlier workspace artifacts + files that MUST be preserved
     (work / ".env").write_text("X_BEARER_TOKEN=secret\n", encoding="utf-8")
     (work / "regions.toml").write_text("", encoding="utf-8")
     (work / "notes.txt").write_text("keep me", encoding="utf-8")

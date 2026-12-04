@@ -5,9 +5,9 @@ Local-first, privacy-respecting CLI and Agent Skill for analyzing X (Twitter) po
 ## Key Design Principles
 
 - **100% Official X API v2 & ToS-compliant:** Uses only official `https://api.x.com/2` endpoints with App-Only Bearer Token authentication (`X_BEARER_TOKEN`). No scraping, no session cookies.
-- **Strict Cost Control:** Every live fetch is gated by `x-outlier estimate`, `--dry-run`, and hard per-run `--max-cost` USD ceilings, with local SQLite caching so you never pay twice for the same posts or users.
-- **Statistically Honest Outlier Scoring ($0 local):** Normalizes engagement against follower scale and each author's own median (when available) + bookmark/share quality weighting, so mediocre posts from massive accounts do not pollute your patterns.
-- **Prompt-Injection Hardened:** Exported reports strip invisible Unicode characters, defuse XML tag breakouts, anonymize handles by default, and wrap untrusted text in `<untrusted_post>` sandboxes.
+- **Strict Cost Control:** Every live fetch is gated by `x-outlier estimate`, `--dry-run`, and hard per-run `--max-cost` USD ceilings (accounting for worst-case `post_read + user_read` and optional `--include-quoted` expansions), with local SQLite caching so you never pay twice for the same posts or users.
+- **Statistically Honest Outlier Scoring ($0 local):** Normalizes engagement with power-law follower scaling (log-log Theil-Sen), leave-one-out per-author baselines, bookmark/share quality weighting, and Benjamini-Hochberg FDR-adjusted Fisher lifts (`FDR q`) + within-author deltas, so mediocre posts from massive accounts do not pollute your patterns.
+- **Prompt-Injection Hardened:** Exported reports strip invisible Unicode characters, defuse XML tag breakouts, anonymize handles by default, and wrap untrusted text (and optional `<quoted_post>` blocks) in `<untrusted_post>` sandboxes.
 
 ## Quickstart (Zero Cost Demo)
 
@@ -26,18 +26,31 @@ uv run x-outlier playbooks                    # list saved playbooks
 1. Obtain an App-Only Bearer Token from [X Developer Console](https://console.x.com/) and set `X_BEARER_TOKEN` in `.env`.
 2. Estimate cost **before** fetching:
    ```bash
+   # By topic + region:
    uv run x-outlier estimate --query "agentes IA" --region latam --max-posts 100
    # Optional: live 7-day volume check ($0.005)
    uv run x-outlier estimate --query "agentes IA" --region latam --max-posts 100 --live-count
+
+   # By specific accounts (cheaper & cleanest per-author baselines):
+   uv run x-outlier estimate --accounts "handle1,handle2,handle3" --posts-per-account 30
    ```
 3. Fetch with a hard budget cap:
    ```bash
+   # Topic search (use --min-age-hours 6 so posts have matured; add --include-quoted to expand quoted posts):
    uv run x-outlier fetch \
      --dataset ai-agents-latam \
      --query "agentes IA" \
      --region latam \
+     --min-age-hours 6 \
      --max-posts 100 \
      --max-cost 1.50
+
+   # Or by accounts:
+   uv run x-outlier fetch \
+     --dataset creators-es \
+     --accounts "handle1,handle2,handle3" \
+     --posts-per-account 30 \
+     --max-cost 0.50
    ```
 4. Score and export locally ($0):
    ```bash

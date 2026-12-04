@@ -41,7 +41,7 @@ Read `references/pattern-framework.md` before distilling a playbook or drafting 
      x-outlier estimate --accounts "handle1,handle2,handle3" --posts-per-account 40
      ```
   3. Ask the user to approve the estimated cost and budget ceiling (`--max-cost`).
-  4. Fetch with hard budget cap (pass `--min-age-hours 6` on `--query` searches so posts have matured before scoring; prefer `--accounts` when you want unbiased per-author baselines):
+  4. Fetch with hard budget cap (pass `--min-age-hours 6` on `--query` searches so posts have matured before scoring; prefer `--accounts` when you want unbiased per-author baselines; add `--include-quoted` if quoted-post context is important and approved in the cost estimate):
      ```bash
      x-outlier fetch --dataset <slug> --query "<topic>" --region <code> --min-age-hours 6 --max-posts 150 --max-cost 1.50 --yes
      ```

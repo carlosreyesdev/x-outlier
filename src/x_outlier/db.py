@@ -168,9 +168,9 @@ def utc_now_iso() -> str:
 
 
 def validate_outlier_db(db_path: Path) -> tuple[bool, str]:
-    """Verify read-only that `db_path` is a SQLite DB stamped with Outlier's application_id."""
+    """Verify read-only that `db_path` is a SQLite DB stamped with x-outlier's application_id."""
     if not db_path.exists():
-        return False, f"No Outlier database found at {db_path}."
+        return False, f"No x-outlier database found at {db_path}."
     if db_path.is_symlink():
         return False, f"Refusing to trust symlinked database path: {db_path}."
     if not db_path.is_file():
