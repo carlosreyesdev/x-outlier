@@ -69,6 +69,7 @@ class PostRecord(BaseModel):
     is_reply: bool = False
     is_retweet: bool = False
     is_quote: bool = False
+    quoted_text: str = ""
     is_thread_root: bool = False
     has_media: bool = False
     media_types: list[str] = Field(default_factory=list)

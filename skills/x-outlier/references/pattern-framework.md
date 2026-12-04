@@ -6,7 +6,7 @@ Use this framework when converting an `x-outlier report` into a reusable playboo
 
 Never invent patterns from outliers in isolation. Always compare `top_outliers` against `baseline_contrast` and the `Quantitative Lift` tables:
 - If a trait appears in 80% of outliers AND 80% of baseline posts, it is **table stakes**, not a viral differentiator.
-- **Trust statistical confidence (`Fisher p` & `Conf.`):** anchor playbook rules on `high` / `medium` confidence traits. Never turn a `low`-confidence lift from a tiny sample into a hard rule.
+- **Trust statistical confidence (`FDR q` & `Conf.`):** anchor playbook rules on `high` / `medium` confidence traits (graded on Benjamini-Hochberg FDR-adjusted `q_value` across all tested traits, not raw `Fisher p`). Never turn a `low`-confidence lift from a tiny sample into a hard rule.
 - **Check for author confounding (`Author-Wtd` & `Within-Author`):** if raw `Delta (pp)` is large (+40 pp) but `Author-Wtd (pp)` or `Within-Author (pp)` collapses near 0, that trait is just one prolific author's personal quirk — not a general viral driver. Strong `Within-Author` lifts (same author's hits vs their own flops) are the cleanest causal signal.
 - **Respect trait provenance (`Src`):** weigh `llm` semantic traits (e.g. *High specificity*, *Concrete proof*, *Hook archetype*, *Framework/teardown format*) and exact `structural` traits above `heuristic` keyword fallbacks.
 - **Separate outlier archetypes:** pay attention to `saveable` (`bookmark_to_like_ratio` — durable utility), `shareable` (`share_to_like_ratio` — identity/endorsement), and `debate` (`reply_to_like_ratio` — conversation). Never build repeatable patterns around `controversy` (ratioed rage-bait) or `engagement-bait` (giveaways / "comment X for DM").

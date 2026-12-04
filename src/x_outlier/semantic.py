@@ -206,11 +206,21 @@ def _build_batch_user_message(items: list[ScoredPost]) -> str:
     ]
     for item in items:
         clean_text = sanitize_post_text(item.post.text, anonymize_mentions=True, max_chars=1500)
+        quote_attr = ' is_quote="true"' if item.post.is_quote else ""
         lines.append(
             f'<untrusted_post id="{item.post.id}" tier="{item.score.tier}" '
-            f'lang="{item.post.lang or "unknown"}">'
+            f'lang="{item.post.lang or "unknown"}"{quote_attr}>'
         )
         lines.append(clean_text)
+        if item.post.quoted_text:
+            clean_quoted = sanitize_post_text(
+                item.post.quoted_text, anonymize_mentions=True, max_chars=800
+            )
+            lines.append("<quoted_post>")
+            lines.append(clean_quoted)
+            lines.append("</quoted_post>")
+        elif item.post.is_quote:
+            lines.append("[quote-post: quoted text not fetched]")
         lines.append("</untrusted_post>")
         lines.append("")
     return "\n".join(lines).strip()
@@ -236,10 +246,20 @@ def render_annotation_export(
                     "post_id": item.post.id,
                     "tier": item.score.tier,
                     "lang": item.post.lang,
+                    "is_quote": item.post.is_quote,
                     "sanitized_text": sanitize_post_text(
                         item.post.text,
                         anonymize_mentions=True,
                         max_chars=1500,
+                    ),
+                    "sanitized_quoted_text": (
+                        sanitize_post_text(
+                            item.post.quoted_text,
+                            anonymize_mentions=True,
+                            max_chars=800,
+                        )
+                        if item.post.quoted_text
+                        else ""
                     ),
                 }
                 for item in items

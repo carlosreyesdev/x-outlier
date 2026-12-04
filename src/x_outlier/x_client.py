@@ -104,6 +104,7 @@ def parse_post(
     raw: dict[str, Any],
     *,
     media_by_key: dict[str, dict[str, Any]] | None = None,
+    tweets_by_id: dict[str, dict[str, Any]] | None = None,
     fetched_at: str | None = None,
 ) -> PostRecord:
     metrics = raw.get("public_metrics") or {}
@@ -116,6 +117,16 @@ def parse_post(
     is_quote = "quoted" in ref_types
     is_reply = "replied_to" in ref_types
 
+    quoted_text = ""
+    if is_quote and tweets_by_id:
+        for ref in refs:
+            if str(ref.get("type", "")) == "quoted":
+                ref_raw = tweets_by_id.get(str(ref.get("id", "")))
+                if ref_raw:
+                    ref_note = ref_raw.get("note_tweet") or {}
+                    quoted_text = str(ref_note.get("text") or ref_raw.get("text") or "").strip()
+                break
+
     attachments = raw.get("attachments") or {}
     media_keys = attachments.get("media_keys") or []
     media_types: list[str] = []
@@ -127,12 +138,14 @@ def parse_post(
 
     entities = raw.get("entities") or {}
     urls = entities.get("urls") or []
-    # Filter out self-media t.co links when checking for external URLs.
+    # Filter out self-media t.co links and internal X/Twitter links (e.g. quote tweets).
     external_urls = [
         u
         for u in urls
-        if not str(u.get("expanded_url", "")).startswith("https://x.com/")
-        and not str(u.get("expanded_url", "")).startswith("https://twitter.com/")
+        if not u.get("media_key")
+        and not str(u.get("expanded_url", "")).lower().startswith(
+            ("https://x.com/", "http://x.com/", "https://twitter.com/", "http://twitter.com/")
+        )
     ]
 
     return PostRecord(
@@ -145,6 +158,7 @@ def parse_post(
         is_reply=is_reply,
         is_retweet=is_retweet,
         is_quote=is_quote,
+        quoted_text=quoted_text,
         is_thread_root=False,
         has_media=bool(media_keys),
         media_types=media_types,
@@ -317,24 +331,39 @@ class XApiClient:
         start_time: str | None = None,
         end_time: str | None = None,
         since_id: str | None = None,
+        include_quoted: bool = False,
     ) -> FetchResult:
         """GET /2/tweets/search/recent with strict per-page cost guardrails."""
         result = FetchResult()
         seen_post_ids: set[str] = set()
+        seen_billed_post_ids: set[str] = set()
         seen_user_ids: dict[str, UserRecord] = {}
         next_token: str | None = None
+        expansions = (
+            "author_id,attachments.media_keys,referenced_tweets.id"
+            if include_quoted
+            else "author_id,attachments.media_keys"
+        )
+        worst_case_unit_cost = (
+            self.pricing.post_read * (2 if include_quoted else 1) + self.pricing.user_read
+        )
 
         while len(result.posts) < max_posts:
             remaining_posts = max_posts - len(result.posts)
             # X API requires max_results in [10, 100] for /tweets/search/recent.
             page_size = max(10, min(100, remaining_posts))
 
-            # Budget check before issuing request (conservative: assume up to page_size new users).
+            # Budget check before issuing request (conservative: assume up to page_size new users
+            # and, when include_quoted=True, up to page_size referenced quoted posts).
             remaining_budget = max_cost_usd - result.estimated_cost_usd
-            min_page_post_cost = page_size * self.pricing.post_read
-            if remaining_budget < min_page_post_cost:
-                # Shrink page_size if budget can still cover >= 10 posts.
-                affordable_posts = int(remaining_budget // self.pricing.post_read)
+            worst_case_page_cost = page_size * worst_case_unit_cost
+            if remaining_budget + 1e-9 < worst_case_page_cost:
+                # Shrink page_size if budget can still safely cover >= 10 posts + expansions.
+                affordable_posts = (
+                    int((remaining_budget + 1e-9) // worst_case_unit_cost)
+                    if worst_case_unit_cost > 0
+                    else page_size
+                )
                 if affordable_posts < 10:
                     result.budget_capped = True
                     break
@@ -351,7 +380,7 @@ class XApiClient:
                     "since_id": since_id,
                     "next_token": next_token,
                     "tweet.fields": TWEET_FIELDS,
-                    "expansions": "author_id,attachments.media_keys",
+                    "expansions": expansions,
                     "user.fields": USER_FIELDS,
                     "media.fields": MEDIA_FIELDS,
                 },
@@ -363,6 +392,9 @@ class XApiClient:
             media_by_key = {
                 str(m["media_key"]): m for m in (includes.get("media") or []) if m.get("media_key")
             }
+            tweets_by_id = {
+                str(t["id"]): t for t in (includes.get("tweets") or []) if t.get("id")
+            }
 
             new_users_on_page = 0
             for raw_user in includes.get("users") or []:
@@ -372,16 +404,29 @@ class XApiClient:
                     new_users_on_page += 1
 
             raw_posts = payload.get("data") or []
-            new_posts_on_page = 0
+            new_billed_posts_on_page = 0
             for raw_post in raw_posts:
-                p = parse_post(raw_post, media_by_key=media_by_key, fetched_at=now)
+                p = parse_post(
+                    raw_post,
+                    media_by_key=media_by_key,
+                    tweets_by_id=tweets_by_id if include_quoted else None,
+                    fetched_at=now,
+                )
                 if p.id not in seen_post_ids:
                     seen_post_ids.add(p.id)
                     result.posts.append(p)
-                    new_posts_on_page += 1
+                if p.id not in seen_billed_post_ids:
+                    seen_billed_post_ids.add(p.id)
+                    new_billed_posts_on_page += 1
+
+            if include_quoted:
+                for inc_id in tweets_by_id:
+                    if inc_id not in seen_billed_post_ids:
+                        seen_billed_post_ids.add(inc_id)
+                        new_billed_posts_on_page += 1
 
             # X deduplicates resources within a 24h UTC window.
-            result.posts_billed += new_posts_on_page
+            result.posts_billed += new_billed_posts_on_page
             result.users_billed += new_users_on_page
             result.estimated_cost_usd = self.pricing.estimate_fetch(
                 posts=result.posts_billed,
@@ -411,11 +456,19 @@ class XApiClient:
         since_id: str | None = None,
         start_time: str | None = None,
         end_time: str | None = None,
+        include_quoted: bool = False,
     ) -> FetchResult:
         """GET /2/users/{id}/tweets with strict per-page cost guardrails."""
         result = FetchResult()
         seen_post_ids: set[str] = set()
+        seen_billed_post_ids: set[str] = set()
         next_token: str | None = None
+        expansions = (
+            "attachments.media_keys,referenced_tweets.id"
+            if include_quoted
+            else "attachments.media_keys"
+        )
+        worst_case_unit_cost = self.pricing.post_read * (2 if include_quoted else 1)
 
         while len(result.posts) < max_posts:
             remaining_posts = max_posts - len(result.posts)
@@ -423,7 +476,11 @@ class XApiClient:
             page_size = max(5, min(100, remaining_posts))
 
             remaining_budget = max_cost_usd - result.estimated_cost_usd
-            affordable_posts = int(remaining_budget // self.pricing.post_read)
+            affordable_posts = (
+                int((remaining_budget + 1e-9) // worst_case_unit_cost)
+                if worst_case_unit_cost > 0
+                else page_size
+            )
             if affordable_posts < 5:
                 result.budget_capped = True
                 break
@@ -439,7 +496,7 @@ class XApiClient:
                     "end_time": end_time,
                     "pagination_token": next_token,
                     "tweet.fields": TWEET_FIELDS,
-                    "expansions": "attachments.media_keys",
+                    "expansions": expansions,
                     "media.fields": MEDIA_FIELDS,
                 },
             )
@@ -450,18 +507,34 @@ class XApiClient:
             media_by_key = {
                 str(m["media_key"]): m for m in (includes.get("media") or []) if m.get("media_key")
             }
+            tweets_by_id = {
+                str(t["id"]): t for t in (includes.get("tweets") or []) if t.get("id")
+            }
 
             raw_posts = payload.get("data") or []
-            new_posts_on_page = 0
+            new_billed_posts_on_page = 0
             for raw_post in raw_posts:
                 raw_post.setdefault("author_id", user.id)
-                p = parse_post(raw_post, media_by_key=media_by_key, fetched_at=now)
+                p = parse_post(
+                    raw_post,
+                    media_by_key=media_by_key,
+                    tweets_by_id=tweets_by_id if include_quoted else None,
+                    fetched_at=now,
+                )
                 if p.id not in seen_post_ids:
                     seen_post_ids.add(p.id)
                     result.posts.append(p)
-                    new_posts_on_page += 1
+                if p.id not in seen_billed_post_ids:
+                    seen_billed_post_ids.add(p.id)
+                    new_billed_posts_on_page += 1
 
-            result.posts_billed += new_posts_on_page
+            if include_quoted:
+                for inc_id in tweets_by_id:
+                    if inc_id not in seen_billed_post_ids:
+                        seen_billed_post_ids.add(inc_id)
+                        new_billed_posts_on_page += 1
+
+            result.posts_billed += new_billed_posts_on_page
             result.estimated_cost_usd = self.pricing.estimate_fetch(posts=result.posts_billed)
 
             meta = payload.get("meta") or {}

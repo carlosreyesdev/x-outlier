@@ -49,9 +49,15 @@ IMPRESSION_PRIOR_COUNT = 200.0
 RATIO_SMOOTHING_LIKES = 15.0
 
 _URL_RE = re.compile(r"https?://\S+", re.IGNORECASE)
+_EXTERNAL_URL_RE = re.compile(
+    r"https?://(?!(?:www\.)?(?:t\.co|x\.com|twitter\.com|pic\.x\.com|pic\.twitter\.com)/)\S+",
+    re.IGNORECASE,
+)
 _NUMBER_RE = re.compile(r"\b\d+(?:[.,]\d+)?%?\b")
 _STARTS_NUMBER_RE = re.compile(r"^\s*(?:\d+[.)]?|\$\d+|\d+%)\b")
-_LIST_LINE_RE = re.compile(r"^\s*(?:[-•*→▸▪]|\d+[.):])\s+\S+")
+_LIST_LINE_RE = re.compile(
+    r"^\s*(?:[-•*+→▸▪✓✔✅☑✗✘❌🔹🔸👉➤➢➔]\ufe0f?|\d+[.):])\s+\S+"
+)
 _HASHTAG_RE = re.compile(r"(?<!\w)#[A-Za-z0-9_\u00C0-\u024F]+")
 _MENTION_RE = re.compile(r"(?<![\w.])@[A-Za-z0-9_]{1,15}\b")
 
@@ -109,13 +115,17 @@ _PERSONAL_RE = _compile_word_cues(
         "my",
         "we",
         "our",
-        "after",
-        "last week",
-        "yesterday",
+        "after i",
+        "after we",
+        "last week i",
+        "yesterday i",
         "today i",
-        "hoy",
-        "ayer",
-        "hace",
+        "hoy probé",
+        "hoy probe",
+        "hoy migré",
+        "hoy migre",
+        "hoy lancé",
+        "hoy lance",
         "después de",
         "despues de",
         "llevo",
@@ -504,7 +514,7 @@ def extract_features(
         has_photo=has_photo,
         has_video=has_video,
         media_count=media_count,
-        has_url=post.has_url or bool(_URL_RE.search(post.text)),
+        has_url=post.has_url or bool(_EXTERNAL_URL_RE.search(post.text)),
         is_long_form=len(text_no_urls) > 280,
         is_quote=post.is_quote,
         is_thread_root=is_thread_root,
@@ -995,6 +1005,22 @@ def fisher_exact_two_sided(a: int, b: int, c: int, d: int) -> float:
     return round(_clamp(p_sum, 0.0, 1.0), 4)
 
 
+def benjamini_hochberg_adjust(p_values: list[float]) -> list[float]:
+    """Compute Benjamini-Hochberg FDR-adjusted q-values for multiple hypothesis tests."""
+    m = len(p_values)
+    if m == 0:
+        return []
+    order = sorted(range(m), key=lambda i: p_values[i])
+    adjusted = [1.0] * m
+    running_min = 1.0
+    for rank in range(m, 0, -1):
+        idx = order[rank - 1]
+        raw_q = p_values[idx] * m / rank
+        running_min = min(running_min, raw_q)
+        adjusted[idx] = round(_clamp(running_min, 0.0, 1.0), 4)
+    return adjusted
+
+
 def _compute_within_author_delta(
     scored: list[ScoredPost],
     predicate: Any,
@@ -1027,7 +1053,7 @@ def compute_comparative_stats(scored: list[ScoredPost]) -> dict[str, Any]:
 
     Includes:
     - Exclusion of immature (<2h) posts from baseline contrast.
-    - Exact two-sided Fisher p-values & confidence grading per trait.
+    - Exact two-sided Fisher p-values + Benjamini-Hochberg FDR q-values & confidence grading.
     - Author-weighted deltas (anti-pseudoreplication) & within-author paired deltas.
     - Archetype breakdown & author diversity diagnostics.
     """
@@ -1162,16 +1188,8 @@ def compute_comparative_stats(scored: list[ScoredPost]) -> dict[str, Any]:
 
         p_val = fisher_exact_two_sided(a, b, c, d)
         odds_ratio = round(((a + 0.5) * (d + 0.5)) / ((b + 0.5) * (c + 0.5)), 2)
-
-        if p_val < 0.05 and len(out_group) >= 5 and len(base_group) >= 5:
-            confidence = "high"
-        elif p_val < 0.15 and len(out_group) >= 3 and len(base_group) >= 3:
-            confidence = "medium"
-        else:
-            confidence = "low"
-
-        effective_delta = 0.5 * abs(delta_pp) + 0.5 * abs(author_weighted_delta_pp)
-        effect_score = round(effective_delta * (1.0 - p_val), 2)
+        total_n = a + b + c + d
+        is_testable = 0 < (a + c) < total_n and len(out_group) > 0 and len(base_group) > 0
 
         return {
             "key": key,
@@ -1183,9 +1201,13 @@ def compute_comparative_stats(scored: list[ScoredPost]) -> dict[str, Any]:
             "author_weighted_delta_pp": author_weighted_delta_pp,
             "within_author_delta_pp": within_delta_pp,
             "p_value": p_val,
+            "q_value": 1.0,
             "odds_ratio": odds_ratio,
-            "confidence": confidence,
-            "effect_score": effect_score,
+            "confidence": "low",
+            "effect_score": 0.0,
+            "_n_out": len(out_group),
+            "_n_base": len(base_group),
+            "_is_testable": is_testable,
         }
 
     trait_lifts: list[dict[str, Any]] = []
@@ -1253,6 +1275,34 @@ def compute_comparative_stats(scored: list[ScoredPost]) -> dict[str, Any]:
             trait_lifts.append(
                 _compute_trait_row(key, label, pred, ann_outliers, ann_baseline, ann_pool, "llm")
             )
+
+    # Apply Benjamini-Hochberg FDR adjustment across testable (non-constant) traits only.
+    # Constant traits (0% vs 0% or 100% vs 100%) cannot vary and should not inflate BH m.
+    testable_indices = [idx for idx, t in enumerate(trait_lifts) if t["_is_testable"]]
+    testable_q = benjamini_hochberg_adjust(
+        [float(trait_lifts[idx]["p_value"]) for idx in testable_indices]
+    )
+    q_by_index = dict(zip(testable_indices, testable_q, strict=True))
+
+    for idx, trait in enumerate(trait_lifts):
+        n_out = int(trait.pop("_n_out"))
+        n_base = int(trait.pop("_n_base"))
+        trait.pop("_is_testable")
+        q_val = q_by_index.get(idx, 1.0)
+        trait["q_value"] = q_val
+
+        if q_val < 0.05 and n_out >= 5 and n_base >= 5:
+            confidence = "high"
+        elif q_val < 0.20 and n_out >= 3 and n_base >= 3:
+            confidence = "medium"
+        else:
+            confidence = "low"
+
+        effective_delta = 0.5 * abs(float(trait["delta_pp"])) + 0.5 * abs(
+            float(trait["author_weighted_delta_pp"])
+        )
+        trait["confidence"] = confidence
+        trait["effect_score"] = round(effective_delta * (1.0 - q_val), 2)
 
     trait_lifts.sort(key=lambda t: (t["effect_score"], abs(t["delta_pp"])), reverse=True)
 

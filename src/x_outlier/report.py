@@ -145,6 +145,15 @@ def build_report_payload(
                 item.post.text,
                 anonymize_mentions=anonymize,
             ),
+            "sanitized_quoted_text": (
+                sanitize_post_text(
+                    item.post.quoted_text,
+                    anonymize_mentions=anonymize,
+                    max_chars=800,
+                )
+                if item.post.quoted_text
+                else ""
+            ),
         }
 
     return {
@@ -271,8 +280,8 @@ def render_report_markdown(
             "",
             "### Structural & Semantic Trait Lifts (ranked by statistical evidence)",
             "| Trait | Src | Outliers (%) | Baseline (%) | Delta (pp) | Author-Wtd (pp) | "
-            "Within-Author (pp) | Fisher p | Conf. |",
-            "| :--- | :---: | ---: | ---: | ---: | ---: | ---: | ---: | :---: |",
+            "Within-Author (pp) | Fisher p | FDR q | Conf. |",
+            "| :--- | :---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :---: |",
         ]
     )
     for trait in summary["trait_lifts"]:
@@ -285,7 +294,7 @@ def render_report_markdown(
             f"| {trait['label']} | `{src_badge}` | {trait['outlier_pct']}% | "
             f"{trait['baseline_pct']}% | {sign}{trait['delta_pp']} | "
             f"{aw_sign}{trait['author_weighted_delta_pp']} | {wa_str} | "
-            f"{trait['p_value']:.4f} | `{trait['confidence']}` |"
+            f"{trait['p_value']:.4f} | {trait['q_value']:.4f} | `{trait['confidence']}` |"
         )
 
     def append_post_section(title: str, posts: list[dict[str, Any]]) -> None:
@@ -319,7 +328,7 @@ def render_report_markdown(
             lines.append(
                 f"- Traits: {f['char_count']} chars · {f['line_count']} lines · "
                 f"list={f['has_list_structure']} · numbers={f['has_numbers']} · "
-                f"media={f['has_media']} · url={f['has_url']} · "
+                f"media={f['has_media']} · url={f['has_url']} · quote={f['is_quote']} · "
                 f"bk/like={f['bookmark_to_like_ratio']}"
             )
             if f.get("annotation_source") == "llm":
@@ -328,11 +337,20 @@ def render_report_markdown(
                     f"format=`{f['content_format']}` · specificity=`{f['specificity_level']}` · "
                     f"trigger=`{f['emotional_trigger']}` · proof={f['has_concrete_proof']}"
                 )
+            quote_attr = ' is_quote="true"' if f["is_quote"] else ""
             lines.append(
                 f'<untrusted_post id="{p["post_id"]}" tier="{p["tier"]}" '
-                f'score="{p["outlier_score"]}">'
+                f'score="{p["outlier_score"]}"{quote_attr}>'
             )
             lines.append(p["sanitized_text"])
+            if p["sanitized_quoted_text"]:
+                lines.append("<quoted_post>")
+                lines.append(p["sanitized_quoted_text"])
+                lines.append("</quoted_post>")
+            elif f["is_quote"]:
+                lines.append(
+                    "[quote-post: quoted text not fetched; pass --include-quoted on fetch]"
+                )
             lines.append("</untrusted_post>")
             lines.append("")
 

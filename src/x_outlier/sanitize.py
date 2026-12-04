@@ -11,7 +11,7 @@ _INVISIBLE_CHARS_RE = re.compile(
 
 # XML-like tags that could attempt to close our sandbox delimiter or impersonate prompt tags.
 _SUSPICIOUS_TAG_RE = re.compile(
-    r"</?\s*(untrusted_post|system|assistant|user|developer|instructions?|prompt|tool_call|function)\b[^>]*>",
+    r"</?\s*(untrusted_post|quoted_post|system|assistant|user|developer|instructions?|prompt|tool_call|function)\b[^>]*>",
     re.IGNORECASE,
 )
 

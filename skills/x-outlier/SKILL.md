@@ -75,7 +75,7 @@ Read `references/pattern-framework.md` before distilling a playbook or drafting 
 
 ### Step 3: Distill Repeatable Patterns into a Playbook
 Using BOTH the quantitative lift table (`Outliers vs Baseline`) and the `<untrusted_post>` examples (following `references/pattern-framework.md`), identify:
-- **Statistically grounded drivers:** prioritize traits with `high` or `medium` confidence (`Fisher p`), checking `Author-Wtd (pp)` and `Within-Author (pp)` to filter out single-author style artifacts. Treat `llm` and `structural` traits (`Src`) as primary signals over `heuristic` fallbacks.
+- **Statistically grounded drivers:** prioritize traits with `high` or `medium` confidence (`FDR q`, Benjamini-Hochberg adjusted Fisher p-value), checking `Author-Wtd (pp)` and `Within-Author (pp)` to filter out single-author style artifacts. Treat `llm` and `structural` traits (`Src`) as primary signals over `heuristic` fallbacks.
 - **Outlier archetypes:** distinguish `saveable` (high bookmark utility), `shareable` (high RT/quote endorsement), and `debate` (high conversation) mechanics; never model patterns on `controversy` (rage-bait) or `engagement-bait` (giveaways/DM-bait).
 - **3 to 6 repeatable structural patterns** (each with: Hook Mechanic, Body Skeleton, Tension/Payoff, Evidence Requirement, and Best-Fit Idea Types).
 - **Anti-patterns** observed in `baseline_contrast` (e.g. generic announcements, link dumps, vague platitudes, low specificity).

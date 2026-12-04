@@ -58,6 +58,7 @@ CREATE TABLE IF NOT EXISTS posts (
     is_reply INTEGER NOT NULL DEFAULT 0,
     is_retweet INTEGER NOT NULL DEFAULT 0,
     is_quote INTEGER NOT NULL DEFAULT 0,
+    quoted_text TEXT NOT NULL DEFAULT '',
     is_thread_root INTEGER NOT NULL DEFAULT 0,
     has_media INTEGER NOT NULL DEFAULT 0,
     media_types TEXT NOT NULL DEFAULT '[]',
@@ -144,7 +145,11 @@ CREATE TABLE IF NOT EXISTS post_annotations (
 
 
 OUTLIER_DB_APPLICATION_ID = 0x4F55544C  # ASCII "OUTL"
-OUTLIER_DB_USER_VERSION = 3
+OUTLIER_DB_USER_VERSION = 4
+
+_POSTS_MIGRATION_COLUMNS: tuple[tuple[str, str], ...] = (
+    ("quoted_text", "TEXT NOT NULL DEFAULT ''"),
+)
 
 _POST_SCORES_MIGRATION_COLUMNS: tuple[tuple[str, str], ...] = (
     ("effective_weighted_engagement", "REAL"),
@@ -222,6 +227,14 @@ class OutlierDB:
 
     def _migrate_schema(self) -> None:
         """Apply additive schema migrations for existing local SQLite DBs."""
+        post_cols = {
+            str(r["name"])
+            for r in self.conn.execute("PRAGMA table_info(posts);").fetchall()
+        }
+        for col_name, col_def in _POSTS_MIGRATION_COLUMNS:
+            if col_name not in post_cols:
+                self.conn.execute(f"ALTER TABLE posts ADD COLUMN {col_name} {col_def};")
+
         cols = {
             str(r["name"])
             for r in self.conn.execute("PRAGMA table_info(post_scores);").fetchall()
@@ -417,6 +430,7 @@ class OutlierDB:
                 int(p.is_reply),
                 int(p.is_retweet),
                 int(p.is_quote),
+                p.quoted_text,
                 int(p.is_thread_root),
                 int(p.has_media),
                 json.dumps(p.media_types),
@@ -437,13 +451,17 @@ class OutlierDB:
             """
             INSERT INTO posts (
                 id, author_id, text, created_at, lang, conversation_id,
-                is_reply, is_retweet, is_quote, is_thread_root,
+                is_reply, is_retweet, is_quote, quoted_text, is_thread_root,
                 has_media, media_types, has_url,
                 like_count, retweet_count, reply_count, quote_count,
                 bookmark_count, impression_count, raw_json, fetched_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
                 text = excluded.text,
+                quoted_text = CASE
+                    WHEN excluded.quoted_text != '' THEN excluded.quoted_text
+                    ELSE posts.quoted_text
+                END,
                 is_thread_root = excluded.is_thread_root,
                 has_media = excluded.has_media,
                 media_types = excluded.media_types,
@@ -499,6 +517,7 @@ class OutlierDB:
                 p.is_reply AS p_is_reply,
                 p.is_retweet AS p_is_retweet,
                 p.is_quote AS p_is_quote,
+                p.quoted_text AS p_quoted_text,
                 p.is_thread_root AS p_is_thread_root,
                 p.has_media AS p_has_media,
                 p.media_types AS p_media_types,
@@ -542,6 +561,7 @@ class OutlierDB:
                 is_reply=bool(r["p_is_reply"]),
                 is_retweet=bool(r["p_is_retweet"]),
                 is_quote=bool(r["p_is_quote"]),
+                quoted_text=str(r["p_quoted_text"] or ""),
                 is_thread_root=bool(r["p_is_thread_root"]),
                 has_media=bool(r["p_has_media"]),
                 media_types=json.loads(r["p_media_types"] or "[]"),
@@ -592,7 +612,7 @@ class OutlierDB:
                 f"""
                 SELECT
                     id, author_id, text, created_at, lang, conversation_id,
-                    is_reply, is_retweet, is_quote, is_thread_root,
+                    is_reply, is_retweet, is_quote, quoted_text, is_thread_root,
                     has_media, media_types, has_url,
                     like_count, retweet_count, reply_count, quote_count,
                     bookmark_count, impression_count, fetched_at
@@ -612,6 +632,7 @@ class OutlierDB:
                     is_reply=bool(r["is_reply"]),
                     is_retweet=bool(r["is_retweet"]),
                     is_quote=bool(r["is_quote"]),
+                    quoted_text=str(r["quoted_text"] or ""),
                     is_thread_root=bool(r["is_thread_root"]),
                     has_media=bool(r["has_media"]),
                     media_types=json.loads(r["media_types"] or "[]"),
@@ -706,6 +727,7 @@ class OutlierDB:
                 p.is_reply AS p_is_reply,
                 p.is_retweet AS p_is_retweet,
                 p.is_quote AS p_is_quote,
+                p.quoted_text AS p_quoted_text,
                 p.is_thread_root AS p_is_thread_root,
                 p.has_media AS p_has_media,
                 p.media_types AS p_media_types,
@@ -750,6 +772,7 @@ class OutlierDB:
                 is_reply=bool(r["p_is_reply"]),
                 is_retweet=bool(r["p_is_retweet"]),
                 is_quote=bool(r["p_is_quote"]),
+                quoted_text=str(r["p_quoted_text"] or ""),
                 is_thread_root=bool(r["p_is_thread_root"]),
                 has_media=bool(r["p_has_media"]),
                 media_types=json.loads(r["p_media_types"] or "[]"),
