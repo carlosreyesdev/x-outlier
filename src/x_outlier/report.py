@@ -6,14 +6,14 @@ import json
 from collections import defaultdict
 from typing import Any
 
-from outlier.models import ScoredPost
-from outlier.sanitize import (
+from x_outlier.models import ScoredPost
+from x_outlier.sanitize import (
     UNTRUSTED_DATA_NOTICE,
     AuthorPseudonymizer,
     follower_tier,
     sanitize_post_text,
 )
-from outlier.scoring import compute_comparative_stats
+from x_outlier.scoring import compute_comparative_stats
 
 
 def _select_with_author_cap(

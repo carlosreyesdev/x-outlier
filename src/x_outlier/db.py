@@ -1,4 +1,4 @@
-"""SQLite local storage and cache layer for Outlier."""
+"""SQLite local storage and cache layer for x-outlier."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
-from outlier.models import (
+from x_outlier.models import (
     FetchRunSummary,
     PostAnnotationRecord,
     PostRecord,
@@ -186,7 +186,7 @@ def validate_outlier_db(db_path: Path) -> tuple[bool, str]:
     if app_id != OUTLIER_DB_APPLICATION_ID:
         return (
             False,
-            f"{db_path} does not have Outlier's SQLite application_id "
+            f"{db_path} does not have x-outlier's SQLite application_id "
             f"(found 0x{app_id:08X}, expected 0x{OUTLIER_DB_APPLICATION_ID:08X}).",
         )
     return True, "ok"

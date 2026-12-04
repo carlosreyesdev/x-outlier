@@ -6,9 +6,9 @@ import httpx
 import pytest
 import respx
 
-from outlier.config import PricingConfig
-from outlier.models import UserRecord
-from outlier.x_client import X_API_BASE_URL, XApiClient, XApiError
+from x_outlier.config import PricingConfig
+from x_outlier.models import UserRecord
+from x_outlier.x_client import X_API_BASE_URL, XApiClient, XApiError
 
 
 @respx.mock

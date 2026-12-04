@@ -13,10 +13,10 @@ from typing import Any
 
 import httpx
 
-from outlier import __version__
-from outlier.config import PricingConfig
-from outlier.db import utc_now_iso
-from outlier.models import PostRecord, UserRecord
+from x_outlier import __version__
+from x_outlier.config import PricingConfig
+from x_outlier.db import utc_now_iso
+from x_outlier.models import PostRecord, UserRecord
 
 X_API_BASE_URL = "https://api.x.com/2"
 
@@ -177,7 +177,7 @@ class XApiClient:
         if not bearer_token or not bearer_token.strip():
             raise ValueError(
                 "X_BEARER_TOKEN is required for official X API calls. "
-                "Set it in .env or use `outlier demo` to test locally at $0."
+                "Set it in .env or use `x-outlier demo` to test locally at $0."
             )
         self.bearer_token = bearer_token.strip()
         self.pricing = pricing or PricingConfig()
@@ -191,7 +191,7 @@ class XApiClient:
             timeout=timeout_seconds,
             headers={
                 "Authorization": f"Bearer {self.bearer_token}",
-                "User-Agent": f"outlier-cli/{__version__} (official-x-api-v2)",
+                "User-Agent": f"x-outlier-cli/{__version__} (official-x-api-v2)",
             },
         )
 

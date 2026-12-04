@@ -1,4 +1,4 @@
-"""Command-line interface for Outlier."""
+"""Command-line interface for x-outlier."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
 
-from outlier.config import (
+from x_outlier.config import (
     REPORT_FORMAT_EXTENSIONS,
     LlmConfig,
     list_safe_artifacts,
@@ -23,13 +23,13 @@ from outlier.config import (
     resolve_artifact_path,
     validate_safe_dir,
 )
-from outlier.db import OutlierDB, validate_outlier_db
-from outlier.demo import build_demo_data
-from outlier.models import FetchRunSummary, UserRecord
-from outlier.regions import RegionProfile, apply_region_to_query, get_region, load_regions
-from outlier.report import render_report_json, render_report_markdown
-from outlier.scoring import compute_comparative_stats, score_dataset
-from outlier.semantic import (
+from x_outlier.db import OutlierDB, validate_outlier_db
+from x_outlier.demo import build_demo_data
+from x_outlier.models import FetchRunSummary, UserRecord
+from x_outlier.regions import RegionProfile, apply_region_to_query, get_region, load_regions
+from x_outlier.report import render_report_json, render_report_markdown
+from x_outlier.scoring import compute_comparative_stats, score_dataset
+from x_outlier.semantic import (
     ANNOTATION_SCHEMA_VERSION,
     LlmAnnotatorClient,
     LlmApiError,
@@ -39,10 +39,10 @@ from outlier.semantic import (
     render_annotation_export,
     select_posts_for_annotation,
 )
-from outlier.x_client import XApiClient, XApiError
+from x_outlier.x_client import XApiClient, XApiError
 
 app = typer.Typer(
-    name="outlier",
+    name="x-outlier",
     help="Local-first X API v2 outlier detector and viral pattern analyzer.",
     no_args_is_help=True,
 )
@@ -215,10 +215,10 @@ def init(
         )
 
     console.print("\nNext steps:")
-    console.print("  1. Test everything locally at $0:  [cyan]outlier demo[/cyan]")
-    console.print("  2. Generate the report:            [cyan]outlier report demo-tech-es[/cyan]")
+    console.print("  1. Test everything locally at $0:  [cyan]x-outlier demo[/cyan]")
+    console.print("  2. Generate the report:            [cyan]x-outlier report demo-tech-es[/cyan]")
     console.print(
-        "  3. Add X_BEARER_TOKEN to .env and run [cyan]outlier estimate --query '...'[/cyan]"
+        "  3. Add X_BEARER_TOKEN to .env and run [cyan]x-outlier estimate --query '...'[/cyan]"
     )
 
 
@@ -285,9 +285,9 @@ def demo(
             f"{tiers['above_avg']} above_avg, {tiers['baseline']} baseline, "
             f"{tiers['below_avg']} below_avg\n"
             f"API Cost: [bold]$0.00[/bold]\n\n"
-            f"Run [cyan]outlier score {dataset_name}[/cyan] or "
-            f"[cyan]outlier report {dataset_name}[/cyan]",
-            title="Outlier Demo",
+            f"Run [cyan]x-outlier score {dataset_name}[/cyan] or "
+            f"[cyan]x-outlier report {dataset_name}[/cyan]",
+            title="x-outlier Demo",
         )
     )
 
@@ -307,7 +307,7 @@ def datasets(
 
     if not rows:
         console.print(
-            "No datasets found. Run [cyan]outlier demo[/cyan] or [cyan]outlier fetch[/cyan]."
+            "No datasets found. Run [cyan]x-outlier demo[/cyan] or [cyan]x-outlier fetch[/cyan]."
         )
         return
 
@@ -640,7 +640,7 @@ def fetch(
     if not settings.bearer_token:
         err_console.print(
             "[red]Error:[/red] X_BEARER_TOKEN is not set. Add it to .env, "
-            "or run [cyan]outlier demo[/cyan] to test locally at $0."
+            "or run [cyan]x-outlier demo[/cyan] to test locally at $0."
         )
         raise typer.Exit(code=1)
 
@@ -1430,7 +1430,7 @@ def _render_reports_list(*, reports_dir: Path | None, as_json: bool) -> None:
     if not rows:
         console.print(
             f"No reports found in {settings.reports_dir}. "
-            "Run [cyan]outlier report <dataset>[/cyan]."
+            "Run [cyan]x-outlier report <dataset>[/cyan]."
         )
         return
 
@@ -1554,7 +1554,7 @@ def reports_show(
     if target is None:
         err_console.print(
             f"[red]Error:[/red] Report not found: {first_candidate}. "
-            f"Run [cyan]outlier report {dataset}[/cyan] first."
+            f"Run [cyan]x-outlier report {dataset}[/cyan] first."
         )
         raise typer.Exit(code=1)
 
@@ -1587,7 +1587,7 @@ def _render_playbooks_list(*, playbooks_dir: Path | None, as_json: bool) -> None
     if not rows:
         console.print(
             f"No playbooks found in {settings.playbooks_dir}. "
-            "Save one with [cyan]outlier playbooks save <dataset> --file <path>[/cyan]."
+            "Save one with [cyan]x-outlier playbooks save <dataset> --file <path>[/cyan]."
         )
         return
 
@@ -1816,7 +1816,7 @@ def wipe(
     """Wipe local data/, reports/, and playbooks/ directories in the current working directory.
 
     Operates strictly on the current working directory (never on the installed repo unless
-    cwd is the repo itself) and verifies that data/outlier.db carries Outlier's SQLite
+    cwd is the repo itself) and verifies that data/x-outlier.db carries x-outlier's SQLite
     application_id before touching anything.
     """
     settings = load_settings()
@@ -1825,14 +1825,14 @@ def wipe(
     if settings.db_path.is_relative_to(settings.data_dir):
         db_to_validate = settings.db_path
     else:
-        db_to_validate = settings.data_dir / "outlier.db"
+        db_to_validate = settings.data_dir / "x-outlier.db"
 
     valid_db, reason = validate_outlier_db(db_to_validate)
     if not valid_db:
         err_console.print(f"[red]Refusing to wipe {workspace}:[/red] {reason}")
         err_console.print(
-            "Run [cyan]outlier wipe[/cyan] from an Outlier workspace containing a valid "
-            "SQLite database stamped by Outlier."
+            "Run [cyan]x-outlier wipe[/cyan] from an x-outlier workspace containing a valid "
+            "SQLite database stamped by x-outlier."
         )
         raise typer.Exit(code=1)
 
@@ -1852,7 +1852,7 @@ def wipe(
         if directory.exists():
             target_dirs.append(directory)
 
-    table = Table(title=f"Outlier Wipe Preview ({workspace})")
+    table = Table(title=f"x-outlier Wipe Preview ({workspace})")
     table.add_column("Directory", style="cyan")
     table.add_column("Files", justify="right")
     table.add_column("Size", justify="right")

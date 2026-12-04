@@ -1,4 +1,4 @@
-"""Domain models for Outlier."""
+"""Domain models for x-outlier."""
 
 from __future__ import annotations
 

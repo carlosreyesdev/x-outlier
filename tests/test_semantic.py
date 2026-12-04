@@ -9,12 +9,12 @@ import httpx
 import respx
 from typer.testing import CliRunner
 
-from outlier.cli import app
-from outlier.config import LlmConfig
-from outlier.demo import build_demo_data
-from outlier.models import PostWithAuthor, ScoredPost, SemanticAnnotation
-from outlier.scoring import compute_comparative_stats, score_dataset
-from outlier.semantic import (
+from x_outlier.cli import app
+from x_outlier.config import LlmConfig
+from x_outlier.demo import build_demo_data
+from x_outlier.models import PostWithAuthor, ScoredPost, SemanticAnnotation
+from x_outlier.scoring import compute_comparative_stats, score_dataset
+from x_outlier.semantic import (
     LlmAnnotatorClient,
     parse_annotation_payload,
     post_text_hash,

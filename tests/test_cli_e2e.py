@@ -8,9 +8,9 @@ from pathlib import Path
 
 from typer.testing import CliRunner
 
-from outlier.cli import app
-from outlier.config import load_settings
-from outlier.db import OUTLIER_DB_APPLICATION_ID, validate_outlier_db
+from x_outlier.cli import app
+from x_outlier.config import load_settings
+from x_outlier.db import OUTLIER_DB_APPLICATION_ID, validate_outlier_db
 
 runner = CliRunner()
 
@@ -124,7 +124,7 @@ def test_full_demo_score_report_estimate_and_dry_run(tmp_path: Path) -> None:
 def test_settings_state_is_cwd_only_and_env_falls_back_to_home(
     tmp_path: Path, monkeypatch: object
 ) -> None:
-    """Mutable state always stays in cwd; read-only .env falls back to OUTLIER_HOME."""
+    """Mutable state always stays in cwd; read-only .env falls back to X_OUTLIER_HOME."""
     other_dir = tmp_path / "some_other_project"
     other_dir.mkdir()
     # Blank local token should not mask a valid fallback token in home_dir
@@ -135,14 +135,14 @@ def test_settings_state_is_cwd_only_and_env_falls_back_to_home(
     (fake_home / ".env").write_text("X_BEARER_TOKEN=from_home_env\n", encoding="utf-8")
 
     monkeypatch.chdir(other_dir)
-    monkeypatch.setenv("OUTLIER_HOME", str(fake_home))
+    monkeypatch.setenv("X_OUTLIER_HOME", str(fake_home))
     monkeypatch.delenv("X_BEARER_TOKEN", raising=False)
-    monkeypatch.delenv("OUTLIER_DB_PATH", raising=False)
+    monkeypatch.delenv("X_OUTLIER_DB_PATH", raising=False)
 
     settings = load_settings()
     assert settings.home_dir == fake_home.resolve()
     assert settings.workspace_dir == other_dir.resolve()
-    assert settings.db_path == (other_dir / "data" / "outlier.db").resolve()
+    assert settings.db_path == (other_dir / "data" / "x-outlier.db").resolve()
     assert settings.data_dir == (other_dir / "data").resolve()
     assert settings.reports_dir == (other_dir / "reports").resolve()
     assert settings.playbooks_dir == (other_dir / "playbooks").resolve()
@@ -152,11 +152,11 @@ def test_settings_state_is_cwd_only_and_env_falls_back_to_home(
 def test_wipe_refuses_non_outlier_workspace_and_never_touches_home(
     tmp_path: Path, monkeypatch: object
 ) -> None:
-    """Running wipe outside an Outlier workspace must not touch cwd reports or home repo."""
+    """Running wipe outside an x-outlier workspace must not touch cwd reports or home repo."""
     fake_home = tmp_path / "outlier_repo"
     fake_home.mkdir()
     monkeypatch.chdir(fake_home)
-    monkeypatch.setenv("OUTLIER_HOME", str(fake_home))
+    monkeypatch.setenv("X_OUTLIER_HOME", str(fake_home))
     res_init = runner.invoke(app, ["init"])
     assert res_init.exit_code == 0, res_init.output
     assert (fake_home / "data").is_dir()
@@ -174,20 +174,20 @@ def test_wipe_refuses_non_outlier_workspace_and_never_touches_home(
     assert res_wipe.exit_code == 1
     assert "Refusing to wipe" in res_wipe.output
     assert (foreign_dir / "reports" / "quarterly.md").exists()
-    assert (fake_home / "data" / "outlier.db").exists()
+    assert (fake_home / "data" / "x-outlier.db").exists()
     assert (fake_home / "reports" / "keep.md").exists()
 
 
 def test_wipe_refuses_foreign_sqlite_db_without_application_id(
     tmp_path: Path, monkeypatch: object
 ) -> None:
-    """A SQLite DB at data/outlier.db without Outlier's PRAGMA application_id is rejected."""
+    """A SQLite DB at data/x-outlier.db without x-outlier's PRAGMA application_id is rejected."""
     work = tmp_path / "foreign_db_dir"
     (work / "data").mkdir(parents=True)
     (work / "reports").mkdir()
     (work / "reports" / "r.md").write_text("keep", encoding="utf-8")
 
-    foreign_db = work / "data" / "outlier.db"
+    foreign_db = work / "data" / "x-outlier.db"
     conn = sqlite3.connect(str(foreign_db))
     conn.execute("CREATE TABLE other (id INTEGER PRIMARY KEY);")
     conn.commit()
@@ -212,7 +212,7 @@ def test_wipe_dry_run_prompts_and_removes_all_three_dirs_only(
     work = tmp_path / "workspace"
     work.mkdir()
     monkeypatch.chdir(work)
-    monkeypatch.setenv("OUTLIER_HOME", str(work))
+    monkeypatch.setenv("X_OUTLIER_HOME", str(work))
 
     # Create valid Outlier workspace artifacts + files that MUST be preserved
     (work / ".env").write_text("X_BEARER_TOKEN=secret\n", encoding="utf-8")
@@ -226,14 +226,14 @@ def test_wipe_dry_run_prompts_and_removes_all_three_dirs_only(
     (work / "playbooks").mkdir()
     (work / "playbooks" / "demo.md").write_text("# playbook", encoding="utf-8")
 
-    ok, _ = validate_outlier_db(work / "data" / "outlier.db")
+    ok, _ = validate_outlier_db(work / "data" / "x-outlier.db")
     assert ok
 
     # 1. --dry-run deletes nothing
     res_dry = runner.invoke(app, ["wipe", "--dry-run"])
     assert res_dry.exit_code == 0, res_dry.output
     assert "Dry run complete" in res_dry.output
-    assert (work / "data" / "outlier.db").exists()
+    assert (work / "data" / "x-outlier.db").exists()
     assert (work / "reports" / "demo.md").exists()
     assert (work / "playbooks" / "demo.md").exists()
 
@@ -284,7 +284,7 @@ def test_wipe_refuses_symlinked_target_directory(tmp_path: Path, monkeypatch: ob
     work = tmp_path / "workspace"
     work.mkdir()
     monkeypatch.chdir(work)
-    monkeypatch.setenv("OUTLIER_HOME", str(work))
+    monkeypatch.setenv("X_OUTLIER_HOME", str(work))
     assert runner.invoke(app, ["init"]).exit_code == 0
     (work / "reports").rmdir()
     (work / "reports").symlink_to(outside, target_is_directory=True)
@@ -293,7 +293,7 @@ def test_wipe_refuses_symlinked_target_directory(tmp_path: Path, monkeypatch: ob
     assert res.exit_code == 1
     assert "symlink" in res.output
     assert (outside / "vital.txt").exists()
-    assert (work / "data" / "outlier.db").exists()
+    assert (work / "data" / "x-outlier.db").exists()
 
 
 def test_init_creates_fundamental_dirs_and_rejects_symlinks(
@@ -303,11 +303,11 @@ def test_init_creates_fundamental_dirs_and_rejects_symlinks(
     work = tmp_path / "init_ws"
     work.mkdir()
     monkeypatch.chdir(work)
-    monkeypatch.setenv("OUTLIER_HOME", str(work))
+    monkeypatch.setenv("X_OUTLIER_HOME", str(work))
 
     res = runner.invoke(app, ["init"])
     assert res.exit_code == 0, res.output
-    assert (work / "data" / "outlier.db").exists()
+    assert (work / "data" / "x-outlier.db").exists()
     assert (work / "reports").is_dir()
     assert (work / "playbooks").is_dir()
 
@@ -344,7 +344,7 @@ def test_report_defaults_to_reports_dir_and_supports_reports_commands(
     work = tmp_path / "rep_ws"
     work.mkdir()
     monkeypatch.chdir(work)
-    monkeypatch.setenv("OUTLIER_HOME", str(work))
+    monkeypatch.setenv("X_OUTLIER_HOME", str(work))
 
     assert runner.invoke(app, ["demo", "--lang", "es"]).exit_code == 0
 
@@ -381,7 +381,7 @@ def test_report_defaults_to_reports_dir_and_supports_reports_commands(
     assert res_dir.exit_code == 0, res_dir.output
     assert (custom_dir / "demo-tech-es.md").exists()
 
-    # 6. `outlier reports` lists reports in reports/ by default (table and --json)
+    # 6. `x-outlier reports` lists reports in reports/ by default (table and --json)
     res_list_tbl = runner.invoke(app, ["reports"])
     assert res_list_tbl.exit_code == 0, res_list_tbl.output
     assert "demo-tech-es" in res_list_tbl.output
@@ -391,7 +391,7 @@ def test_report_defaults_to_reports_dir_and_supports_reports_commands(
     listed = json.loads(res_list_json.output)
     assert {item["filename"] for item in listed} == {"demo-tech-es.md", "demo-tech-es.json"}
 
-    # 7. `outlier reports path` and `outlier reports show`
+    # 7. `x-outlier reports path` and `x-outlier reports show`
     res_path = runner.invoke(app, ["reports", "path", "demo-tech-es"])
     assert res_path.exit_code == 0, res_path.output
     assert Path(res_path.output.strip()) == default_md.resolve()
@@ -421,7 +421,7 @@ def test_playbooks_commands_and_safe_lookup(tmp_path: Path, monkeypatch: object)
     work = tmp_path / "pb_ws"
     work.mkdir()
     monkeypatch.chdir(work)
-    monkeypatch.setenv("OUTLIER_HOME", str(work))
+    monkeypatch.setenv("X_OUTLIER_HOME", str(work))
 
     # Empty workspace returns empty JSON list without creating playbooks/
     res_empty = runner.invoke(app, ["playbooks", "--json"])

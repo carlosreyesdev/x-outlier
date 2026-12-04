@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from outlier.demo import build_demo_data
-from outlier.models import PostWithAuthor, ScoredPost
-from outlier.regions import get_region
-from outlier.scoring import compute_comparative_stats, score_dataset
+from x_outlier.demo import build_demo_data
+from x_outlier.models import PostWithAuthor, ScoredPost
+from x_outlier.regions import get_region
+from x_outlier.scoring import compute_comparative_stats, score_dataset
 
 
 def test_big_account_mediocre_posts_are_not_false_outliers() -> None:

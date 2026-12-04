@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from outlier.sanitize import AuthorPseudonymizer, follower_tier, sanitize_post_text
+from x_outlier.sanitize import AuthorPseudonymizer, follower_tier, sanitize_post_text
 
 
 def test_sanitize_defuses_delimiter_breakout_and_system_tags() -> None:

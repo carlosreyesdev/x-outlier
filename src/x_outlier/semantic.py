@@ -19,11 +19,11 @@ from typing import Any
 import httpx
 from pydantic import ValidationError
 
-from outlier import __version__
-from outlier.config import LlmConfig
-from outlier.db import utc_now_iso
-from outlier.models import PostAnnotationRecord, ScoredPost, SemanticAnnotation
-from outlier.sanitize import UNTRUSTED_DATA_NOTICE, sanitize_post_text
+from x_outlier import __version__
+from x_outlier.config import LlmConfig
+from x_outlier.db import utc_now_iso
+from x_outlier.models import PostAnnotationRecord, ScoredPost, SemanticAnnotation
+from x_outlier.sanitize import UNTRUSTED_DATA_NOTICE, sanitize_post_text
 
 ANNOTATION_SCHEMA_VERSION = 1
 
@@ -254,7 +254,7 @@ def render_annotation_export(
         "",
         "## Instructions",
         "Classify every `<untrusted_post>` below and pipe the resulting JSON into:",
-        f"`outlier annotate import {dataset_name}`",
+        f"`x-outlier annotate import {dataset_name}`",
         "",
         "### Required JSON Shape",
         "```json",
@@ -420,9 +420,9 @@ class LlmAnnotatorClient:
     ) -> None:
         if not llm_config.is_local and not (llm_config.api_key and llm_config.api_key.strip()):
             raise ValueError(
-                "OUTLIER_LLM_API_KEY (or OPENAI_API_KEY) is required for remote LLM endpoints. "
+                "X_OUTLIER_LLM_API_KEY (or OPENAI_API_KEY) is required for remote LLM endpoints. "
                 "For zero-cost local inference, pass --base-url http://localhost:11434/v1 "
-                "(Ollama), or use `outlier annotate export` / `import` inside an agent."
+                "(Ollama), or use `x-outlier annotate export` / `import` inside an agent."
             )
         self.config = llm_config
         self.max_retries = max_retries
@@ -430,7 +430,7 @@ class LlmAnnotatorClient:
 
         headers = {
             "Content-Type": "application/json",
-            "User-Agent": f"outlier-cli/{__version__} (semantic-annotator)",
+            "User-Agent": f"x-outlier-cli/{__version__} (semantic-annotator)",
         }
         if llm_config.api_key and llm_config.api_key.strip():
             headers["Authorization"] = f"Bearer {llm_config.api_key.strip()}"

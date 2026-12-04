@@ -9,7 +9,7 @@ from collections import defaultdict
 from datetime import UTC, datetime
 from typing import Any
 
-from outlier.models import (
+from x_outlier.models import (
     OutlierArchetype,
     PostRecord,
     PostScoreRecord,
@@ -19,7 +19,7 @@ from outlier.models import (
     StructuralFeatures,
     Tier,
 )
-from outlier.regions import RegionProfile, classify_region_match
+from x_outlier.regions import RegionProfile, classify_region_match
 
 # Engagement weights: bookmarks & quotes carry higher signal of durable value than passive likes.
 WEIGHT_LIKE = 1.0

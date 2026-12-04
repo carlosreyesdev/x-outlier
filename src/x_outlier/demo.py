@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 
-from outlier.models import PostRecord, UserRecord
+from x_outlier.models import PostRecord, UserRecord
 
 
 def build_demo_data(*, lang: str = "es") -> tuple[list[UserRecord], list[PostRecord]]:

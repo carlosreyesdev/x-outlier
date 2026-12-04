@@ -135,7 +135,7 @@ class PricingConfig:
 
 @dataclass(frozen=True)
 class LlmConfig:
-    """OpenAI-compatible LLM settings for standalone `outlier enrich`."""
+    """OpenAI-compatible LLM settings for standalone `x-outlier enrich`."""
 
     base_url: str = "https://api.openai.com/v1"
     api_key: str | None = None
@@ -199,15 +199,15 @@ class Settings:
 
 
 def resolve_home_dir() -> Path:
-    """Resolve Outlier's read-only config/install root (.env fallback, .env.example, regions.toml).
+    """Resolve x-outlier's read-only config/install root (.env, .env.example, regions.toml).
 
     Priority:
-    1. `OUTLIER_HOME` environment variable (if set).
+    1. `X_OUTLIER_HOME` environment variable (if set).
     2. Editable repository root containing `pyproject.toml`
        (works when installed via `uv tool install -e .`).
     3. Current working directory.
     """
-    env_home = os.getenv("OUTLIER_HOME")
+    env_home = os.getenv("X_OUTLIER_HOME")
     if env_home and env_home.strip():
         return Path(env_home).expanduser().resolve()
 
@@ -287,7 +287,7 @@ def load_settings(
     reports_dir = _resolve_dir_override(workspace_dir, reports_dir_override, "reports")
     playbooks_dir = _resolve_dir_override(workspace_dir, playbooks_dir_override, "playbooks")
 
-    db_raw = env.get("OUTLIER_DB_PATH", "data/outlier.db")
+    db_raw = env.get("X_OUTLIER_DB_PATH", "data/x-outlier.db")
     if db_path_override is not None:
         db_path = db_path_override.expanduser()
     else:
@@ -306,11 +306,11 @@ def load_settings(
     )
 
     llm_config = LlmConfig(
-        base_url=env.get("OUTLIER_LLM_BASE_URL", "https://api.openai.com/v1").rstrip("/"),
-        api_key=env.get("OUTLIER_LLM_API_KEY") or env.get("OPENAI_API_KEY") or None,
-        model=env.get("OUTLIER_LLM_MODEL", "gpt-4o-mini"),
-        input_cost_per_1m=_cfg_float(env, "OUTLIER_LLM_INPUT_COST_PER_1M", 0.15),
-        output_cost_per_1m=_cfg_float(env, "OUTLIER_LLM_OUTPUT_COST_PER_1M", 0.60),
+        base_url=env.get("X_OUTLIER_LLM_BASE_URL", "https://api.openai.com/v1").rstrip("/"),
+        api_key=env.get("X_OUTLIER_LLM_API_KEY") or env.get("OPENAI_API_KEY") or None,
+        model=env.get("X_OUTLIER_LLM_MODEL", "gpt-4o-mini"),
+        input_cost_per_1m=_cfg_float(env, "X_OUTLIER_LLM_INPUT_COST_PER_1M", 0.15),
+        output_cost_per_1m=_cfg_float(env, "X_OUTLIER_LLM_OUTPUT_COST_PER_1M", 0.60),
     )
 
     return Settings(
@@ -321,8 +321,8 @@ def load_settings(
         playbooks_dir=playbooks_dir,
         db_path=db_path,
         bearer_token=token,
-        default_max_cost_usd=_cfg_float(env, "OUTLIER_DEFAULT_MAX_COST_USD", 1.00),
-        default_max_posts=_cfg_int(env, "OUTLIER_DEFAULT_MAX_POSTS", 100),
+        default_max_cost_usd=_cfg_float(env, "X_OUTLIER_DEFAULT_MAX_COST_USD", 1.00),
+        default_max_posts=_cfg_int(env, "X_OUTLIER_DEFAULT_MAX_POSTS", 100),
         pricing=pricing,
         llm=llm_config,
     )

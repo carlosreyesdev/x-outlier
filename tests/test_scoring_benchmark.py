@@ -8,17 +8,17 @@ import sqlite3
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from outlier.db import OUTLIER_DB_APPLICATION_ID, OutlierDB
-from outlier.models import PostRecord, PostWithAuthor, ScoredPost, UserRecord
-from outlier.report import _select_samples
-from outlier.scoring import (
+from x_outlier.db import OUTLIER_DB_APPLICATION_ID, OutlierDB
+from x_outlier.models import PostRecord, PostWithAuthor, ScoredPost, UserRecord
+from x_outlier.report import _select_samples
+from x_outlier.scoring import (
     _fit_power_law,
     compute_comparative_stats,
     extract_features,
     fisher_exact_two_sided,
     score_dataset,
 )
-from outlier.x_client import _infer_thread_roots
+from x_outlier.x_client import _infer_thread_roots
 
 _NOW = datetime(2026, 12, 3, 18, 0, 0, tzinfo=UTC)
 _NOW_ISO = _NOW.isoformat(timespec="seconds")

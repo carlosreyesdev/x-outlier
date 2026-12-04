@@ -1,6 +1,6 @@
 # Pattern Distillation & Drafting Framework
 
-Use this framework when converting an `outlier report` into a reusable playbook and when drafting posts from a user's core idea.
+Use this framework when converting an `x-outlier report` into a reusable playbook and when drafting posts from a user's core idea.
 
 ## 1. Ground Everything in Contrast (Outliers vs Baseline)
 

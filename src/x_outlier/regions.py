@@ -14,7 +14,7 @@ import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from outlier.config import resolve_home_dir
+from x_outlier.config import resolve_home_dir
 
 
 @dataclass(frozen=True)
